@@ -4,6 +4,7 @@
  "mapgen.js",
  "sim.js",
  "models.js",
+ "world.js",
  "scene.js",
  "audio.js",
  "render.js",

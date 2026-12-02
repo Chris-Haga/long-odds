@@ -1,5 +1,5 @@
 // Coverage profile at several ranges: mean over buildable cells and mean of the top 15%.
-// node tools/coverage-probe.mjs '{"aspect":2}' ...
+// node tools/coverage-probe.mjs '{"legGap":7}' ...
 import { loadLO } from '../test/load.mjs';
 const LO = loadLO();
 const P = LO.data.mapgen, base = { ...P };

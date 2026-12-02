@@ -22,13 +22,15 @@
   const PI = Math.PI, TAU = PI * 2;
 
   // ------------------------------------------------------------------ style constants
+  // Daylight: warm sun, sky-blue fill from above and grass bounce from below. pitchDeg is the camera's
+  // tilt from straight down (38: enough to read the cube heights and ramps).
   const STYLE = {
-    camera: { fov: 35, pitchDeg: 15, margin: 0.035 },
-    key: { color: 0xFFE3C2, intensity: 2.05, dir: [-0.62, 1.0, -0.5] },
-    hemi: { sky: 0x3A4C7A, ground: 0x120E14, intensity: 0.75 },
-    rim: { color: 0x8FA8FF, intensity: 0.8, dir: [0.25, 0.42, -1.0] },
-    exposure: 1.1,
-    envIntensity: 0.5,
+    camera: { fov: 35, pitchDeg: 38, margin: 0.035 },
+    key: { color: 0xFFF0D8, intensity: 1.55, dir: [-0.55, 1.0, 0.42] },   // from the camera's side: cliff faces toward the viewer are sunlit
+    hemi: { sky: 0xB4D8F5, ground: 0x5E7A3C, intensity: 0.5 },
+    rim: { color: 0xDDE8FF, intensity: 0.25, dir: [0.25, 0.42, -1.0] },
+    exposure: 0.9,
+    envIntensity: 0.35,
     glassRim: 0x8FD8FF,
   };
   const RARITY = ['common', 'uncommon', 'rare', 'epic', 'legendary', 'hidden', 'mythic'];
@@ -1446,12 +1448,13 @@ if (spin > 0.5) transformed = lo_rot(transformed - _SP, _SA.xyz, _sang) + _SP;`)
         void main(){
           vec3 d = normalize(vD);
           float up = d.y;
-          vec3 c = mix(vec3(0.012,0.012,0.02), vec3(0.06,0.08,0.14), smoothstep(-0.3, 0.2, up));
-          c = mix(c, vec3(0.2,0.19,0.19), smoothstep(0.3, 1.0, up));
+          // day sky: grass-green ground, pale horizon, blue zenith, a warm sun
+          vec3 c = mix(vec3(0.10,0.13,0.07), vec3(0.55,0.66,0.75), smoothstep(-0.3, 0.05, up));
+          c = mix(c, vec3(0.22,0.42,0.78), smoothstep(0.15, 1.0, up));
           float k = max(dot(d, uKey), 0.0);
-          c += vec3(1.0,0.82,0.6) * (pow(k, 18.0) * 7.0 + pow(k, 3.0) * 0.5);
+          c += vec3(1.0,0.9,0.75) * (pow(k, 24.0) * 9.0 + pow(k, 3.0) * 0.45);
           float r = max(dot(d, uRim), 0.0);
-          c += vec3(0.35,0.45,0.9) * pow(r, 10.0) * 2.5;
+          c += vec3(0.55,0.65,0.85) * pow(r, 10.0) * 0.6;
           gl_FragColor = vec4(c, 1.0);
           #include <encodings_fragment>
         }`,

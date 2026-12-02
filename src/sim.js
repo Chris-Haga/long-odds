@@ -6,28 +6,36 @@
  * API REFERENCE  (read this instead of the code)
  * =====================================================================================
  *
- * World: one cell = 1 unit, ground plane y = 0, x to the right, z down the screen.
+ * World: one cell = 1 unit, x to the right (east), z down the screen (south). The sim is 2-D;
+ * heights (cube levels, ramps) are for rendering only.
  * Every game has its own map (mapgen.js): a lattice of cols x rows cells centred on the origin,
- * indexed row * cols + col, with terrace levels, water, scenery and a closed road loop.
+ * indexed row * cols + col: an island of cube pillars and ramps with an open lane from the west
+ * shore (entry, s = 0) to the east shore (exit, s = pathLength). An enemy that reaches the exit
+ * portals back to the entry and keeps walking (it never leaves; the overrun cap still counts it).
+ * The legacy board is a closed loop instead (open: false).
  *
  * ---- Geometry: game.geo (per game; LO.buildGeometry(map) builds one) ----------------
- *   map, mapSeed, legacy             the source map (LO.createMap) and its seed
+ *   map, mapSeed, legacy, open        the source map (LO.createMap), its seed, open lane or loop
  *   cols, rows, cellCount, cellSize (1), gridMinX, gridMinZ, levelHeight (render only)
- *   pathLength                       road loop length in cells (41-46 on generated maps)
+ *   pathLength                       lane length in cells (41-46 on generated maps)
  *   trackWidth                       visual road width
- *   pathPoint(s, out?) -> {x, z}     world point at path distance s (wraps any s; arc-length table)
+ *   pathPoint(s, out?) -> {x, z}     world point at path distance s (arc-length table; clamped
+ *                                    to [0, pathLength] on the open lane, wraps on the loop)
  *   pathTangent(s, out?) -> {x, z}   unit direction of travel at s
- *   closestS(x, z) -> s              path distance of the road point closest to (x, z)
+ *   pathY(s) -> y                    ground height under the lane at s (render only)
+ *   wrap(s) -> s in [0, pathLength)  closestS(x, z) -> s   path distance of the closest road point
  *   cellCenter(cell, out?) -> {x, z}, cellAt(x, z) -> cell or -1, cellCol(cell), cellRow(cell)
- *   isBuildable(cell), cellKind(cell) (LO.CELL), cellLevel(cell) (0 road/verge, 1..3 land),
- *   isRoad(cell), isWater(cell), heightAt(x, z) -> world y of the terrace (render only)
+ *   isBuildable(cell), cellKind(cell) (LO.CELL), cellLevel(cell) (cube height in levels; a ramp's
+ *   low end; 0 water), isRoad(cell), isWater(cell), isRamp(cell), rampAt(cell) (LO.RAMP side the
+ *   ramp rises toward, 0 flat), heightAt(x, z) -> world y of the ground, ramps included (render)
+ *   laneCells                        lane cells in travel order (empty on the legacy loop)
+ *   entry (= gate) / exit {s, x, z, tx, tz, y}   lane ends (the same point on the loop)
  *   buildableCells, beaconCells [a, b], beaconCenter {x, z}, nearOrder (buildable, nearest Beacon first)
  *   footprintCells(anchor, shape, rot) -> [cell] | null   (null = off the lattice)
  *   staticFit(cells) -> '' (fits) | 'bad_cell' | 'uneven'   all buildable and on one level?
  *   centroid(cells, out?) -> {x, z}
  *   placements(shape) -> [{ anchor, rot, cells, x, z, d2 }]  every statically legal placement,
  *                                    nearest the Beacon first (cached; do not mutate)
- *   gate {s: 0, x, z, tx, tz}       spawn gate (enemies enter at s = 0)
  *   bucketCount, bucketLength, bucketsFor(x, z, range) -> Int16Array (cached), rangeBuckets(range)
  *
  * ---- Footprints ------------------------------------------------------------------------
@@ -148,6 +156,8 @@
  *   kill       (reused) { enemyId, kind, x, z, uid (0 = Beacon), def ('' = Beacon), reward,
  *                         isBoss, wave }
  *   enemySpawn (reused) { enemyId, kind, armor, x, z, wave, isBoss, hp }
+ *   enemyPortal (reused) { enemyId, kind, isBoss, fromX, fromZ (the exit), x, z (now at the
+ *                         entry), lap }   open lanes only
  *   bossSpawn  { enemyId, x, z, wave, armor, timer, hp }
  *   bossKilled { enemyId, x, z, wave, uid, credits, flux }
  *   beaconPulse { x, z, level, dps, enemies }
@@ -216,32 +226,40 @@
     const kind = map.kind, level = map.level;
 
     // ---- road: uniform arc-length table ----
-    const src = map.road, m = src.length / 2;
-    const cum = new Float64Array(m + 1);
-    for (let i = 0; i < m; i++) { const j = (i + 1) % m; cum[i + 1] = cum[i] + Math.hypot(src[j * 2] - src[i * 2], src[j * 2 + 1] - src[i * 2 + 1]); }
-    const L = cum[m];
+    // Generated maps have an open lane (entry at s = 0, exit at s = L; enemies that reach the exit
+    // portal back to the entry). The legacy board is a closed loop.
+    const open = !!map.open;
+    const src = map.road, m = src.length / 2, segs = open ? m - 1 : m;
+    const cum = new Float64Array(segs + 1);
+    for (let i = 0; i < segs; i++) { const j = (i + 1) % m; cum[i + 1] = cum[i] + Math.hypot(src[j * 2] - src[i * 2], src[j * 2 + 1] - src[i * 2 + 1]); }
+    const L = cum[segs];
     const n = Math.max(64, Math.round(L / 0.05)), ds = L / n;
     const px = new Float64Array(n + 1), pz = new Float64Array(n + 1);
-    for (let i = 0, k = 0; i < n; i++) {
+    for (let i = 0, k = 0; i <= n; i++) {
+      if (i === n && !open) break;
       const s = i * ds;
-      while (k < m - 1 && cum[k + 1] < s) k++;
-      const j = (k + 1) % m, seg = cum[k + 1] - cum[k] || 1, t = (s - cum[k]) / seg;
+      while (k < segs - 1 && cum[k + 1] < s) k++;
+      const j = (k + 1) % m, seg = cum[k + 1] - cum[k] || 1, t = Math.min(1, (s - cum[k]) / seg);
       px[i] = src[k * 2] + (src[j * 2] - src[k * 2]) * t;
       pz[i] = src[k * 2 + 1] + (src[j * 2 + 1] - src[k * 2 + 1]) * t;
     }
-    px[n] = px[0]; pz[n] = pz[0];
+    if (!open) { px[n] = px[0]; pz[n] = pz[0]; }
     const tx = new Float64Array(n + 1), tz = new Float64Array(n + 1);
-    for (let i = 0; i < n; i++) {
-      const a = (i - 1 + n) % n, b = (i + 1) % n;
+    for (let i = 0; i <= n; i++) {
+      if (i === n && !open) break;
+      const a = open ? Math.max(0, i - 1) : (i - 1 + n) % n, b = open ? Math.min(n, i + 1) : (i + 1) % n;
       const dx = px[b] - px[a], dz = pz[b] - pz[a], l = Math.hypot(dx, dz) || 1;
       tx[i] = dx / l; tz[i] = dz / l;
     }
-    tx[n] = tx[0]; tz[n] = tz[0];
+    if (!open) { tx[n] = tx[0]; tz[n] = tz[0]; }
 
+    // wrap: any s onto [0, L) (an enemy past the exit continues from the entry)
     function wrap(s) { s = s % L; return s < 0 ? s + L : s; }
+    // on the open lane s is clamped to [entry, exit]; on the loop it wraps
+    const onPath = open ? (s) => (s < 0 ? 0 : s > L ? L : s) : wrap;
     function pathPoint(s, out) {
       out = out || { x: 0, z: 0 };
-      s = s % L; if (s < 0) s += L;
+      s = onPath(s);
       const f = s / ds;
       let i = f | 0; if (i >= n) i = n - 1;
       const t = f - i;
@@ -250,7 +268,7 @@
     }
     function pathTangent(s, out) {
       out = out || { x: 0, z: 0 };
-      s = wrap(s);
+      s = onPath(s);
       const f = s / ds;
       let i = f | 0; if (i >= n) i = n - 1;
       const t = f - i;
@@ -261,7 +279,7 @@
     const tmp = { x: 0, z: 0 };
     function closestS(x, z) {
       let best = 0, bd = Infinity;
-      for (let i = 0; i < n; i++) {
+      for (let i = 0, last = open ? n : n - 1; i <= last; i++) {
         const d = (px[i] - x) * (px[i] - x) + (pz[i] - z) * (pz[i] - z);
         if (d < bd) { bd = d; best = i * ds; }
       }
@@ -271,7 +289,7 @@
         for (const c of [best - step, best + step]) {
           pathPoint(c, tmp);
           const d = (tmp.x - x) * (tmp.x - x) + (tmp.z - z) * (tmp.z - z);
-          if (d < bd) { bd = d; best = wrap(c); }
+          if (d < bd) { bd = d; best = onPath(c); }
         }
       }
       return best;
@@ -297,11 +315,30 @@
     function cellLevel(c) { return valid(c) ? level[c] : 0; }
     function isRoad(c) { return valid(c) && kind[c] === C.ROAD; }
     function isWater(c) { return !valid(c) || kind[c] === C.WATER; }
+    const ramp = map.ramp || new Uint8Array(cellCount);
+    function isRamp(c) { return valid(c) && ramp[c] > 0; }
     const LH = (LO.data.terrain && LO.data.terrain.levelHeight) || 0;
+    // World y of the ground at (x, z): the cube top, or along a ramp from its low end (level) to
+    // one level higher on the side it rises toward (LO.RAMP: 1 N, 2 E, 3 S, 4 W).
     function heightAt(x, z) {
       const c = cellAt(x, z);
       if (c < 0 || kind[c] === C.WATER) return -LH * 0.6;
-      return level[c] * LH;
+      let h = level[c];
+      const r = ramp[c];
+      if (r) {
+        const fx = x - gx0 - (c % cols), fz = z - gz0 - ((c / cols) | 0);
+        const t = r === 1 ? 1 - fz : r === 2 ? fx : r === 3 ? fz : 1 - fx;
+        h += t < 0 ? 0 : t > 1 ? 1 : t;
+      }
+      return h * LH;
+    }
+    // Ground height under the lane at path distance s (the lane ends sit half a cell past the
+    // last lattice cells, so the point is pulled back inside before the lookup).
+    const yTmp = { x: 0, z: 0 };
+    function pathY(s) {
+      pathPoint(s, yTmp);
+      const x = Math.min(gx0 + cols - 1e-6, Math.max(gx0, yTmp.x)), z = Math.min(gz0 + rows - 1e-6, Math.max(gz0, yTmp.z));
+      return heightAt(x, z);
     }
     const buildableCells = [];
     for (let i = 0; i < cellCount; i++) if (kind[i] === C.BUILD) buildableCells.push(i);
@@ -397,16 +434,19 @@
       return t;
     }
 
-    const gp = pathPoint(0), gt = pathTangent(0);
+    const gp = pathPoint(0), gt = pathTangent(0), xp = pathPoint(L), xt = pathTangent(L);
+    const gate = { s: 0, x: gp.x, z: gp.z, tx: gt.x, tz: gt.z, y: pathY(0) };
     return {
-      map, mapSeed: map.seed, legacy: !!map.legacy,
+      map, mapSeed: map.seed, legacy: !!map.legacy, open,
       cols, rows, cellCount, cellSize: 1, gridMinX: gx0, gridMinZ: gz0,
       pathLength: L, trackWidth: map.roadWidth || LO.data.board.trackWidth, levelHeight: LH,
-      wrap, pathPoint, pathTangent, closestS, cellCenter, cellAt, cellCol, cellRow,
-      isBuildable, cellKind, cellLevel, isRoad, isWater, heightAt,
+      wrap, pathPoint, pathTangent, pathY, closestS, cellCenter, cellAt, cellCol, cellRow,
+      isBuildable, cellKind, cellLevel, isRoad, isWater, isRamp, rampAt: (c) => (valid(c) ? ramp[c] : 0), heightAt,
+      laneCells: map.laneCells ? Array.from(map.laneCells) : [],
       buildableCells, beaconCells, beaconCenter, nearOrder,
       footprintCells, staticFit, centroid, placements,
-      gate: { s: 0, x: gp.x, z: gp.z, tx: gt.x, tz: gt.z },
+      gate, entry: gate,
+      exit: open ? { s: L, x: xp.x, z: xp.z, tx: xt.x, tz: xt.z, y: pathY(L) } : gate,
       bucketCount: NB, bucketLength: BL, bucketsFor, rangeBuckets,
     };
   }
@@ -658,6 +698,7 @@
     const hitEv = { enemyId: 0, enemyKind: '', x: 0, z: 0, amount: 0, dtype: '', crit: false, kind: 0, fromX: 0, fromZ: 0, uid: 0, def: '', isBoss: false, killed: false };
     const killEv = { enemyId: 0, kind: '', x: 0, z: 0, uid: 0, def: '', reward: 0, isBoss: false, wave: 0 };
     const spawnEv = { enemyId: 0, kind: '', armor: '', x: 0, z: 0, wave: 0, isBoss: false, hp: 0 };
+    const portalEv = { enemyId: 0, kind: '', isBoss: false, fromX: 0, fromZ: 0, x: 0, z: 0, lap: 0 };
 
     // ---- economy helpers ----
     function addCredits(n) { S.economy.credits += n; S.stats.creditsEarned += n; }
@@ -719,7 +760,8 @@
       }
       const b0 = bucketOf(s);
       for (let k = -span; k <= span; k++) {
-        let b = b0 + k; if (b < 0) b += NB; else if (b >= NB) b -= NB;
+        let b = b0 + k;
+        if (b < 0) { if (G.open) continue; b += NB; } else if (b >= NB) { if (G.open) continue; b -= NB; }
         const arr = buckets[b];
         for (let i = 0; i < arr.length; i++) {
           const e = arr[i];
@@ -864,9 +906,19 @@
         if (mult < minMult) mult = minMult;
         const ds = e.speed * mult * DT;
         let s = e.s + ds;
-        if (s >= L) { s -= L; e.lap++; }
+        let portal = false;
+        if (s >= L) { s -= L; e.lap++; portal = G.open; }
         e.s = s; e.dist += ds;
         G.pathPoint(s, e);
+        if (portal) {
+          // through the exit portal and out of the entry: no interpolation across the map
+          if (listeners.enemyPortal) {
+            portalEv.enemyId = e.id; portalEv.kind = e.kind; portalEv.isBoss = e.isBoss;
+            portalEv.fromX = G.exit.x; portalEv.fromZ = G.exit.z; portalEv.x = e.x; portalEv.z = e.z; portalEv.lap = e.lap;
+            emit('enemyPortal', portalEv);
+          }
+          e.px = e.x; e.pz = e.z;
+        }
         const b = bucketOf(s);
         if (b !== e.bucket) { bucketRemove(e); bucketInsert(e); }
       }
@@ -1235,7 +1287,8 @@
           const all = span * 2 + 1 >= NB;
           const kFrom = all ? 0 : -span, kTo = all ? NB - 1 : span;
           for (let k = kFrom; k <= kTo; k++) {
-            let b = all ? k : b0 + k; if (b < 0) b += NB; else if (b >= NB) b -= NB;
+            let b = all ? k : b0 + k;
+            if (b < 0) { if (G.open) continue; b += NB; } else if (b >= NB) { if (G.open) continue; b -= NB; }
             const arr = buckets[b];
             for (let i = 0; i < arr.length; i++) {
               const o = arr[i];

@@ -1,7 +1,8 @@
 /* Long Odds - scene.js
- * The stage: sky, planet, stars, titanium slab with engraved grid, recessed track with live strips,
- * Beacon, spawn gate, lighting, hand-written bloom, instancing batches and pooled effects.
- * three.js r128 core only. Depends on LO.models (models.js must load first).
+ * The stage: day sky and haze, the island (world.js: terrain, lane, water, portals, props), Beacon,
+ * lighting, hand-written bloom, instancing batches and pooled effects. Effects sit on the terrain
+ * (sc.groundAt) rather than on one flat floor.
+ * three.js r128 core only. Depends on LO.models and LO.world (models.js and world.js load first).
  *
  * Usage (see the API block at the bottom of this file, and dev/gallery.html):
  *   const sc = LO.scene.create(canvas, geom, { quality: 'high' });
@@ -21,19 +22,14 @@
     low: { dpr: 1, bloom: 0, bloomDiv: 4, shadow: 0, msaa: 2 },
   };
   const ORDER = ['high', 'medium', 'low'];
-  const TRACK_Y = -0.14;      // track channel floor height (enemies stand here)
-  const TRACK_W = 1.1;        // channel width
-  const RIM_W = 0.78;         // slab rim outside the track
-  const SLAB_BOTTOM = -0.95;
   const FROST = 0x9CCBFF;     // slow tint for enemies
-  const PRESSURE_COLORS = [0x5FB3D9, 0xF2B45A, 0xFF5A3C];
 
   // scratch objects (no per-frame allocation)
   const _m = new T.Matrix4(), _m2 = new T.Matrix4(), _m3 = new T.Matrix4();
   const _q = new T.Quaternion(), _q2 = new T.Quaternion();
   const _v = new T.Vector3(), _v2 = new T.Vector3(), _v3 = new T.Vector3(), _s = new T.Vector3();
   const _c = new T.Color(), _e = new T.Euler();
-  const Y = new T.Vector3(0, 1, 0);
+  const Y = new T.Vector3(0, 1, 0), ZA = new T.Vector3(0, 0, 1);
   const tmpP = { x: 0, z: 0 }, tmpT = { x: 0, z: 0 };
 
   function lin(hex, out) { return (out || _c).setHex(hex).convertSRGBToLinear(); }
@@ -138,7 +134,7 @@
       vec3 c = texture2D(tScene, vUv).rgb;
       if (uBloom > 0.5) { c += texture2D(tB1, vUv).rgb * uW.x; if (uBloom > 1.5) c += texture2D(tB2, vUv).rgb * uW.y; }
       vec2 q = vUv - 0.5;
-      c *= mix(1.0, 0.82, smoothstep(0.35, 0.95, length(q * vec2(1.0, 1.15)) * 1.25));
+      c *= mix(1.0, 0.9, smoothstep(0.4, 1.0, length(q * vec2(1.0, 1.15)) * 1.25));   // soft daylight vignette
       vec3 o = lo_srgb(lo_aces(c, uExposure));
       // edge glow: a thin, soft vignette in the rarity colour (display space), peaking at uEdgeA
       if (uEdgeA > 0.001) {
@@ -152,9 +148,10 @@
     }`;
 
   const SKY_VERT = 'varying vec2 vUv; void main(){ vUv = position.xy * 0.5 + 0.5; gl_Position = vec4(position.xy, 0.9999, 1.0); }';
+  // Day sky behind everything (mostly hidden by the sea at the default tilt): zenith to haze, with
+  // a few soft drifting clouds.
   const SKY_FRAG = `
     uniform vec3 uTop; uniform vec3 uBot; uniform float uAspect; uniform float uTime;
-    uniform vec3 uPlanet; uniform vec3 uPlanetDark; uniform vec3 uPlanetLit; uniform vec3 uRimCol;
     varying vec2 vUv;
     float h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
     float vnoise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
@@ -163,35 +160,9 @@
     void main(){
       vec2 p = (vUv - 0.5) * vec2(uAspect, 1.0);
       vec3 col = mix(uBot, uTop, smoothstep(0.0, 1.0, vUv.y));
-      // faint dust band, warm-grey, very low
-      float dust = fbm(p * 2.2 + vec2(3.1, 1.7)) * smoothstep(0.55, 0.0, abs(p.y - p.x * 0.35 - 0.18));
-      col += vec3(0.010, 0.010, 0.014) * dust * 1.6;
-      // planet limb, lower-left
-      vec2 c = uPlanet.xy; float R = uPlanet.z;
-      vec2 d = p - c; float r = length(d); float alpha = 0.0;
-      vec3 L = normalize(vec3(-0.55, 0.75, 0.4));
-      if (r < R) {
-        vec2 n2 = d / R; float nz = sqrt(max(0.0, 1.0 - dot(n2, n2)));
-        vec3 n = vec3(n2, nz);
-        float lit = max(dot(n, L), 0.0);
-        // latitude bands, slowly drifting
-        float lat = n.y * 7.0 + fbm(vec2(n.x * 3.0 + uTime * 0.004, n.y * 9.0)) * 1.6;
-        float band = 0.5 + 0.5 * sin(lat * 3.1);
-        vec3 surf = mix(uPlanetDark, uPlanetDark * 1.6, band * 0.6);
-        surf += uPlanetLit * pow(lit, 1.6) * (0.55 + 0.45 * band);
-        float rim = pow(1.0 - nz, 4.0);
-        surf += uRimCol * rim * (0.25 + 1.6 * pow(lit, 0.7));
-        col = mix(col, surf, smoothstep(R, R - 0.004, r));
-        alpha = rim * lit * 0.8;
-      }
-      // thin atmosphere halo outside the limb, brightest toward the light
-      float outer = max(r - R, 0.0);
-      vec2 dn = d / max(r, 1e-4);
-      float facing = clamp(dot(dn, normalize(L.xy)) * 0.5 + 0.55, 0.0, 1.0);
-      float halo = exp(-outer / 0.012) * 0.9 + exp(-outer / 0.08) * 0.18;
-      col += uRimCol * halo * facing * step(R - 0.002, r);
-      alpha += exp(-outer / 0.012) * facing * 0.5 * step(R, r);
-      gl_FragColor = vec4(col, clamp(alpha, 0.0, 1.0));
+      float cl = smoothstep(0.48, 0.78, fbm(p * vec2(1.6, 4.0) + vec2(uTime * 0.008, 0.0))) * smoothstep(0.25, 0.75, vUv.y);
+      col = mix(col, uBot * 1.12, cl * 0.55);
+      gl_FragColor = vec4(col, 0.0);
     }`;
 
   // ------------------------------------------------------------------ stand-in / geometry helpers
@@ -210,119 +181,6 @@
     const sg = area > 0 ? -1 : 1;   // +normal points out of the loop
     for (let i = 0; i < N; i++) nrm.push(tans[i * 2 + 1] * sg, -tans[i * 2] * sg);
     return { N, L, pts, tans, nrm, cx, cz };
-  }
-  function offsetLoop(tr, d) { const a = []; for (let i = 0; i < tr.N; i++) a.push([tr.pts[i * 2] + tr.nrm[i * 2] * d, tr.pts[i * 2 + 1] + tr.nrm[i * 2 + 1] * d]); return a; }
-  function shapeFrom(loop) { const s = new T.Shape(); loop.forEach((p, i) => (i ? s.lineTo(p[0], -p[1]) : s.moveTo(p[0], -p[1]))); s.closePath(); return s; }
-  function extrudeFlat(shape, yBot, yTop, bevel) {
-    const bt = Math.min(bevel, (yTop - yBot) / 2.2);
-    const g = new T.ExtrudeGeometry(shape, { depth: yTop - yBot - bt * 2, bevelEnabled: bevel > 0, bevelThickness: bt, bevelSize: bevel, bevelOffset: -bevel, bevelSegments: 2, curveSegments: 4, steps: 1 });
-    g.rotateX(-PI / 2); g.translate(0, yBot + bt, 0);
-    return g;
-  }
-  /** ribbon between two offsets of the sampled track; attributes uv (u = s, v = 0..1 across) and aS/aV */
-  function trackRibbon(tr, dIn, dOut, y) {
-    const n = tr.N + 1, pos = new Float32Array(n * 2 * 3), uv = new Float32Array(n * 2 * 2), nor = new Float32Array(n * 2 * 3);
-    for (let j = 0; j < n; j++) {
-      const i = j % tr.N, px = tr.pts[i * 2], pz = tr.pts[i * 2 + 1], nx = tr.nrm[i * 2], nz = tr.nrm[i * 2 + 1];
-      const s = j / tr.N * tr.L;
-      pos.set([px + nx * dIn, y, pz + nz * dIn, px + nx * dOut, y, pz + nz * dOut], j * 6);
-      uv.set([s, 0, s, 1], j * 4);
-      nor.set([0, 1, 0, 0, 1, 0], j * 6);
-    }
-    const idx = [];
-    for (let j = 0; j < n - 1; j++) { const a = j * 2, b = a + 1, c = a + 2, d = a + 3; idx.push(a, c, b, b, c, d); }
-    const g = new T.BufferGeometry();
-    g.setAttribute('position', new T.BufferAttribute(pos, 3));
-    g.setAttribute('normal', new T.BufferAttribute(nor, 3));
-    g.setAttribute('uv', new T.BufferAttribute(uv, 2));
-    g.setIndex(idx);
-    // winding check: make faces point up
-    g.computeVertexNormals();
-    if (g.attributes.normal.getY(0) < 0) { const ix = g.index.array; for (let k = 0; k < ix.length; k += 3) { const t = ix[k + 1]; ix[k + 1] = ix[k + 2]; ix[k + 2] = t; } g.computeVertexNormals(); }
-    return g;
-  }
-
-  // ------------------------------------------------------------------ canvas textures
-  function gridTexture(geom, region, ppu, anis) {
-    const W = Math.round(region.w * ppu), H = Math.round(region.h * ppu);
-    const cv = document.createElement('canvas'); cv.width = W; cv.height = H;
-    const g = cv.getContext('2d');
-    g.fillStyle = '#1C2233'; g.fillRect(0, 0, W, H);
-    // brushed streaks
-    let seed = 1337; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < 2600; i++) {
-      const y = rnd() * H, x = rnd() * W, len = 40 + rnd() * 260, a = 0.018 + rnd() * 0.035;
-      g.fillStyle = rnd() < 0.5 ? `rgba(255,255,255,${a})` : `rgba(0,0,0,${a * 1.4})`;
-      g.fillRect(x, y, len, 1);
-    }
-    const X = (x) => (x - region.x0) * ppu, Z = (z) => (z - region.z0) * ppu;
-    const cs = geom.cellSize, gx0 = geom.gridOrigin.x, gz0 = geom.gridOrigin.z, cols = geom.cols, rows = geom.rows;
-    const bc0 = Math.floor(cols / 2) - 1, br0 = Math.floor(rows / 2);
-    const isBeacon = (c, r) => r === br0 && (c === bc0 || c === bc0 + 1);
-    // engraved lines: dark groove + 1px highlight on the lit (lower-right) lip
-    const groove = (x0, y0, x1, y1) => {
-      g.strokeStyle = 'rgba(6,8,14,0.85)'; g.lineWidth = 3; g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
-      g.strokeStyle = 'rgba(120,135,170,0.16)'; g.lineWidth = 1; g.beginPath(); g.moveTo(x0 + 2, y0 + 2); g.lineTo(x1 + 2, y1 + 2); g.stroke();
-    };
-    for (let c = 0; c <= cols; c++) for (let r = 0; r < rows; r++) {
-      if (c > 0 && c < cols && isBeacon(c - 1, r) && isBeacon(c, r)) continue;
-      const x = X(gx0 + c * cs); groove(x, Z(gz0 + r * cs), x, Z(gz0 + (r + 1) * cs));
-    }
-    for (let r = 0; r <= rows; r++) for (let c = 0; c < cols; c++) {
-      if (r > 0 && r < rows && (isBeacon(c, r - 1) || isBeacon(c, r))) { if (!(isBeacon(c, r - 1) && isBeacon(c, r))) { /* edge of pad: keep */ } else continue; }
-      const z = Z(gz0 + r * cs); groove(X(gx0 + c * cs), z, X(gx0 + (c + 1) * cs), z);
-    }
-    // corner marks
-    g.strokeStyle = 'rgba(150,165,200,0.22)'; g.lineWidth = 2;
-    const m = 0.1 * ppu, l = 0.09 * ppu;
-    for (let c = 0; c < cols; c++) for (let r = 0; r < rows; r++) {
-      if (isBeacon(c, r)) continue;
-      const x0 = X(gx0 + c * cs) + m, z0 = Z(gz0 + r * cs) + m, x1 = X(gx0 + (c + 1) * cs) - m, z1 = Z(gz0 + (r + 1) * cs) - m;
-      g.beginPath();
-      g.moveTo(x0, z0 + l); g.lineTo(x0, z0); g.lineTo(x0 + l, z0);
-      g.moveTo(x1 - l, z0); g.lineTo(x1, z0); g.lineTo(x1, z0 + l);
-      g.moveTo(x1, z1 - l); g.lineTo(x1, z1); g.lineTo(x1 - l, z1);
-      g.moveTo(x0 + l, z1); g.lineTo(x0, z1); g.lineTo(x0, z1 - l);
-      g.stroke();
-    }
-    // beacon pad: hatched ring
-    const bx0 = X(gx0 + bc0 * cs), bz0 = Z(gz0 + br0 * cs), bw = 2 * cs * ppu, bh = cs * ppu;
-    g.save(); g.beginPath(); g.rect(bx0, bz0, bw, bh); g.clip();
-    g.strokeStyle = 'rgba(242,180,90,0.07)'; g.lineWidth = 6;
-    for (let i = -bh; i < bw + bh; i += 22) { g.beginPath(); g.moveTo(bx0 + i, bz0); g.lineTo(bx0 + i - bh, bz0 + bh); g.stroke(); }
-    g.restore();
-    groove(bx0, bz0, bx0 + bw, bz0); groove(bx0, bz0 + bh, bx0 + bw, bz0 + bh); groove(bx0, bz0, bx0, bz0 + bh); groove(bx0 + bw, bz0, bx0 + bw, bz0 + bh);
-    // edge ticks and coordinates
-    g.fillStyle = 'rgba(150,165,200,0.28)'; g.font = `${Math.round(ppu * 0.15)}px monospace`; g.textAlign = 'center'; g.textBaseline = 'middle';
-    for (let c = 0; c < cols; c++) { const x = X(gx0 + (c + 0.5) * cs); g.fillText(String(c + 1).padStart(2, '0'), x, Z(gz0) - ppu * 0.22); g.fillText(String(c + 1).padStart(2, '0'), x, Z(gz0 + rows * cs) + ppu * 0.22); }
-    for (let r = 0; r < rows; r++) { const z = Z(gz0 + (r + 0.5) * cs); const L = String.fromCharCode(65 + r); g.fillText(L, X(gx0) - ppu * 0.22, z); g.fillText(L, X(gx0 + cols * cs) + ppu * 0.22, z); }
-    g.strokeStyle = 'rgba(6,8,14,0.6)'; g.lineWidth = 2;
-    g.strokeRect(X(gx0) - ppu * 0.42, Z(gz0) - ppu * 0.42, cols * cs * ppu + ppu * 0.84, rows * cs * ppu + ppu * 0.84);
-    const tex = new T.CanvasTexture(cv);
-    tex.encoding = T.sRGBEncoding; tex.anisotropy = anis; tex.wrapS = tex.wrapT = T.ClampToEdgeWrapping;
-    const bump = new T.CanvasTexture(cv); bump.anisotropy = anis;
-    return { tex, bump };
-  }
-  function plateTexture(anis) {
-    const cv = document.createElement('canvas'); cv.width = 256; cv.height = 128;
-    const g = cv.getContext('2d');
-    g.fillStyle = '#121722'; g.fillRect(0, 0, 256, 128);
-    let seed = 99; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < 300; i++) { g.fillStyle = `rgba(255,255,255,${0.01 + rnd() * 0.02})`; g.fillRect(rnd() * 256, rnd() * 128, 20 + rnd() * 60, 1); }
-    g.fillStyle = 'rgba(0,0,0,0.7)'; g.fillRect(0, 0, 3, 128); g.fillRect(128, 0, 2, 128);
-    g.fillStyle = 'rgba(120,140,180,0.10)'; g.fillRect(3, 0, 1, 128); g.fillRect(130, 0, 1, 128);
-    g.fillStyle = 'rgba(0,0,0,0.5)'; g.fillRect(0, 10, 256, 2); g.fillRect(0, 116, 256, 2);
-    for (const x of [64, 192]) for (const y of [24, 104]) { g.fillStyle = 'rgba(0,0,0,0.6)'; g.beginPath(); g.arc(x, y, 4, 0, TAU); g.fill(); g.fillStyle = 'rgba(160,170,200,0.12)'; g.beginPath(); g.arc(x - 1, y - 1, 2, 0, TAU); g.fill(); }
-    const t = new T.CanvasTexture(cv); t.encoding = T.sRGBEncoding; t.wrapS = T.RepeatWrapping; t.wrapT = T.ClampToEdgeWrapping; t.anisotropy = anis;
-    return t;
-  }
-  function brushedTexture(anis) {
-    const cv = document.createElement('canvas'); cv.width = cv.height = 256;
-    const g = cv.getContext('2d'); g.fillStyle = '#1A2030'; g.fillRect(0, 0, 256, 256);
-    let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < 700; i++) { const a = 0.02 + rnd() * 0.04; g.fillStyle = rnd() < 0.5 ? `rgba(255,255,255,${a})` : `rgba(0,0,0,${a})`; g.fillRect(rnd() * 256, rnd() * 256, 30 + rnd() * 120, 1); }
-    const t = new T.CanvasTexture(cv); t.encoding = T.sRGBEncoding; t.wrapS = t.wrapT = T.RepeatWrapping; t.repeat.set(0.25, 0.25); t.anisotropy = anis;
-    return t;
   }
 
   // ====================================================================================================
@@ -343,13 +201,14 @@
 
     const scene = new T.Scene();
     scene.environment = Mo.getEnvironment(renderer);
-    scene.fog = new T.FogExp2(0x0E1424, 0.0065);
+    // light sea haze: far water and islets fade toward the sky colour
+    scene.fog = new T.FogExp2(lin(0xBFDDEA, new T.Color()).getHex(), 0.011);
     const camera = new T.PerspectiveCamera(STYLE.camera.fov, 1, 0.5, 200);
     // an explicit setting (the in-game override) wins over the system preference
     const reduced = typeof opts.reducedMotion === 'boolean' ? opts.reducedMotion : !!(globalThis.matchMedia && globalThis.matchMedia('(prefers-reduced-motion: reduce)').matches);
 
     const sc = {
-      scene, camera, renderer, geom, trackY: TRACK_Y, quality: opts.quality || 'high', autoQuality: opts.autoQuality !== false,
+      scene, camera, renderer, geom, trackY: 0, quality: opts.quality || 'high', autoQuality: opts.autoQuality !== false,
       onQualityChange: null, time: 0, timeScale: 1, reducedMotion: reduced, pitchDeg: STYLE.camera.pitchDeg, yawDeg: 0,
       stats: { calls: 0, triangles: 0, cpuMs: 0, frameMs: 16.7 },
     };
@@ -364,133 +223,33 @@
     let cx = track.cx, cz = track.cz;
     let minX = -8, maxX = 8, minZ = -5, maxZ = 5;
 
-    // ---------------------------------------------------------------- sky + stars
+    // ---------------------------------------------------------------- sky
     const tri = new T.BufferGeometry();
     tri.setAttribute('position', new T.BufferAttribute(new Float32Array([-1, -1, 0, 3, -1, 0, -1, 3, 0]), 3));
     const skyU = {
-      uTop: { value: invTone(0x0B1020, STYLE.exposure) }, uBot: { value: invTone(0x161D33, STYLE.exposure) },
+      uTop: { value: invTone(0x6FAEE0, STYLE.exposure) }, uBot: { value: invTone(0xCFE7F3, STYLE.exposure) },
       uAspect: { value: 1 }, uTime: { value: 0 },
-      uPlanet: { value: new T.Vector3(-0.9, -0.95, 0.78) },
-      uPlanetDark: { value: invTone(0x10172A, STYLE.exposure) }, uPlanetLit: { value: new T.Vector3(0.10, 0.075, 0.06) },
-      uRimCol: { value: new T.Vector3(1.6, 0.78, 0.36) },
     };
     const sky = new T.Mesh(tri, new T.ShaderMaterial({ uniforms: skyU, vertexShader: SKY_VERT, fragmentShader: SKY_FRAG, depthTest: false, depthWrite: false }));
     sky.frustumCulled = false; sky.renderOrder = -100; scene.add(sky);
 
-    const NSTAR = 520, sp = new Float32Array(NSTAR * 3), sa = new Float32Array(NSTAR * 4);
-    let seed = 4242; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-    for (let i = 0; i < NSTAR; i++) {
-      sp.set([rnd() * 2 - 1, rnd() * 2 - 1, 0.9998], i * 3);
-      const big = rnd() < 0.08;
-      sa.set([big ? 2.2 + rnd() * 1.6 : 0.9 + rnd() * 1.2, rnd() * TAU, 0.4 + rnd() * 2.2, rnd() < 0.15 ? 1 : 0], i * 4);
-    }
-    const sg = new T.BufferGeometry();
-    sg.setAttribute('position', new T.BufferAttribute(sp, 3)); sg.setAttribute('aStar', new T.BufferAttribute(sa, 4));
-    const starU = { uTime: { value: 0 }, uDpr: { value: 1 }, uAspect: { value: 1 }, uPlanet: skyU.uPlanet };
-    const stars = new T.Points(sg, new T.ShaderMaterial({
-      uniforms: starU, depthTest: false, depthWrite: false, transparent: false, blending: T.AdditiveBlending,
-      vertexShader: `attribute vec4 aStar; uniform float uTime; uniform float uDpr; uniform float uAspect; uniform vec3 uPlanet; varying float vB; varying float vW;
-        void main(){
-          vec2 p = position.xy * 0.5 * vec2(uAspect, 1.0);
-          float inP = step(length(p - uPlanet.xy), uPlanet.z + 0.01);
-          float tw = 0.55 + 0.45 * sin(uTime * aStar.z + aStar.y);
-          vB = tw * (1.0 - inP) * (0.5 + aStar.x * 0.35); vW = aStar.w;
-          gl_PointSize = aStar.x * 1.35 * uDpr;
-          gl_Position = vec4(position.xy, 0.9998, 1.0);
-        }`,
-      fragmentShader: `varying float vB; varying float vW;
-        void main(){ float d = length(gl_PointCoord - 0.5) * 2.0; float a = smoothstep(1.0, 0.0, d); vec3 c = mix(vec3(0.75,0.82,1.0), vec3(1.0,0.85,0.65), vW);
-          gl_FragColor = vec4(c * a * vB * 0.9, a * vB * 0.15); }`,
-    }));
-    stars.frustumCulled = false; stars.renderOrder = -99; scene.add(stars);
-
-    // ---------------------------------------------------------------- board (rebuilt per map by layoutMap)
-    // Checkpoint terrain: one box per land cell, lifted by its terrace level and coloured by kind.
-    // The diorama terrain (step 5 of PLAN.md) replaces this.
-    const board = new T.Group(); scene.add(board);
+    // ---------------------------------------------------------------- the island (world.js, rebuilt per map by layoutMap)
+    const W = LO.world.create(scene, { reducedMotion: reduced });
+    sc.world = W;
+    allMaterials.push(...W.materials);
     const LH = () => geom.levelHeight || 0.42;
-    const terrainMat = maskAlpha(new T.MeshStandardMaterial({ vertexColors: true, roughness: 0.9, metalness: 0, envMapIntensity: 0.25 }), 'terrain');
-    const waterMat = maskAlpha(new T.MeshStandardMaterial({ color: 0x2C8A93, roughness: 0.3, metalness: 0.1, envMapIntensity: 0.6 }), 'water');
-    const roadMat = maskAlpha(new T.MeshStandardMaterial({ color: 0x9C7C56, roughness: 0.95, metalness: 0, envMapIntensity: 0.2 }), 'road');
-    allMaterials.push(terrainMat, waterMat, roadMat);
     const CK = LO.CELL || { WATER: 0, GROUND: 1, ROAD: 2, BUILD: 3, BEACON: 4, ROCK: 5, POND: 6, GROVE: 7 };
+    /** world y of the ground at (x, z): terrain, ramps included; the sea off the island */
+    const groundAt = (x, z) => W.groundAt(x, z);
+    sc.groundAt = groundAt;
     function cellTop(i) {
       if (!geom.cellKind) return 0;
       const k = geom.cellKind(i), lv = geom.cellLevel(i), h = LH();
-      if (k === CK.ROAD) return TRACK_Y - 0.03;
-      if (k === CK.ROCK) return lv * h + 0.28;
-      if (k === CK.POND) return Math.max(0, lv * h - 0.14);
+      if (k === CK.WATER) return W.WATER_Y;
+      if (k === CK.POND) return lv * h - 0.07;
       return lv * h;
     }
     sc.cellTop = cellTop;
-    function terrainGeometry() {
-      const pos = [], col = [], nor = [];
-      const cols = geom.cols, rows = geom.rows, x0 = geom.gridOrigin.x, z0 = geom.gridOrigin.z, yb = -0.9;
-      const tint = (hex, k) => { lin(hex); return [_c.r * k, _c.g * k, _c.b * k]; };
-      const GRASS = [0x6F9E4C, 0x84B05A, 0x9CC26B, 0xB0D07A];
-      const quad = (a, b, c, d, n, cc) => { for (const p of [a, b, c, a, c, d]) { pos.push(p[0], p[1], p[2]); nor.push(n[0], n[1], n[2]); col.push(cc[0], cc[1], cc[2]); } };
-      for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
-        const i = r * cols + c;
-        const k = geom.cellKind ? geom.cellKind(i) : CK.BUILD;
-        if (k === CK.WATER) continue;
-        const lv = geom.cellLevel ? geom.cellLevel(i) : 1;
-        const top = cellTop(i), xa = x0 + c, xb = xa + 1, za = z0 + r, zb = za + 1;
-        const chk = (c + r) % 2 ? 1.0 : 0.94;
-        let tc;
-        if (k === CK.BUILD) tc = tint(GRASS[Math.min(3, lv)], chk);
-        else if (k === CK.ROAD) tc = tint(0x8E6F4C, 1);
-        else if (k === CK.ROCK) tc = tint(0x9A9284, 1);
-        else if (k === CK.POND) tc = tint(0x3E9CAA, 1);
-        else if (k === CK.GROVE) tc = tint(0x3F6E34, 1);
-        else if (k === CK.BEACON) tc = tint(0xC9B48C, 1);
-        else tc = tint(lv === 0 ? 0xB59E6A : 0x5F8A44, 0.97);
-        const sc2 = tint(k === CK.ROCK ? 0x6E675C : 0x6B4E33, 0.85);
-        quad([xa, top, za], [xa, top, zb], [xb, top, zb], [xb, top, za], [0, 1, 0], tc);
-        quad([xa, yb, zb], [xb, yb, zb], [xb, top, zb], [xa, top, zb], [0, 0, 1], sc2);
-        quad([xb, yb, za], [xa, yb, za], [xa, top, za], [xb, top, za], [0, 0, -1], sc2);
-        quad([xb, yb, zb], [xb, yb, za], [xb, top, za], [xb, top, zb], [1, 0, 0], sc2);
-        quad([xa, yb, za], [xa, yb, zb], [xa, top, zb], [xa, top, za], [-1, 0, 0], sc2);
-      }
-      const g = new T.BufferGeometry();
-      g.setAttribute('position', new T.Float32BufferAttribute(pos, 3));
-      g.setAttribute('normal', new T.Float32BufferAttribute(nor, 3));
-      g.setAttribute('color', new T.Float32BufferAttribute(col, 3));
-      return g;
-    }
-    const trackU = {
-      uTime: { value: 0 }, uColor: { value: new T.Color() }, uSpeed: { value: 1.4 }, uHeat: { value: 0 }, uLen: { value: track.L },
-      uRun: { value: -100 }, uRunI: { value: 0 }, uFlash: { value: 0 }, uWidth: { value: TRACK_W },
-    };
-    const trackMat = new T.ShaderMaterial({
-      uniforms: trackU, transparent: true, depthWrite: false, blending: T.AdditiveBlending,
-      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
-      fragmentShader: `uniform float uTime; uniform vec3 uColor; uniform float uSpeed; uniform float uHeat; uniform float uLen; uniform float uRun; uniform float uRunI; uniform float uFlash; uniform float uWidth;
-        varying vec2 vUv;
-        void main(){
-          float s = vUv.x; float v = vUv.y * 2.0 - 1.0; float av = abs(v);
-          float beat = uHeat > 0.0 ? pow(0.5 + 0.5 * sin(uTime * 7.5), 6.0) * uHeat : 0.0;
-          float strip = smoothstep(0.83, 0.865, av) * smoothstep(0.965, 0.93, av);
-          float ch = fract((s + av * uWidth * 0.3 - uTime * uSpeed) / 0.8);
-          float chev = smoothstep(0.0, 0.04, ch) * smoothstep(0.17, 0.1, ch) * smoothstep(0.6, 0.48, av);
-          float gate = exp(-min(s, uLen - s) / 0.9) * 0.6;
-          vec3 col = uColor;
-          vec3 o = col * strip * (0.12 + 0.8 * beat) + col * chev * (0.05 + 0.3 * beat);
-          o += vec3(1.0, 0.25, 0.12) * gate * (strip * 1.5 + 0.12);
-          gl_FragColor = vec4(o, clamp(max(max(o.r, o.g), o.b), 0.0, 1.0));
-        }`,
-    });
-    const water = new T.Mesh(new T.PlaneGeometry(400, 400).rotateX(-PI / 2), waterMat);
-    water.position.y = -0.34; water.receiveShadow = true; scene.add(water);
-    function buildBoard() {
-      for (const ch of board.children.slice()) { board.remove(ch); if (ch.geometry) ch.geometry.dispose(); }
-      const terrain = new T.Mesh(terrainGeometry(), terrainMat);
-      terrain.castShadow = true; terrain.receiveShadow = true; board.add(terrain);
-      const road = new T.Mesh(trackRibbon(track, -TRACK_W / 2 - 0.06, TRACK_W / 2 + 0.06, TRACK_Y), roadMat);
-      road.receiveShadow = true; board.add(road);
-      const lightsMesh = new T.Mesh(trackRibbon(track, -TRACK_W / 2, TRACK_W / 2, TRACK_Y + 0.008), trackMat);
-      lightsMesh.renderOrder = 2; board.add(lightsMesh);
-      trackU.uLen.value = track.L;
-    }
 
     // ---------------------------------------------------------------- beacon
     let bcx = 0, bcz = 0;
@@ -525,41 +284,12 @@
     pulse.visible = false; pulse.renderOrder = 3;
     scene.add(pulse);
 
-    // ---------------------------------------------------------------- gate
-    const gm = Mo.buildGate();
-    let gx = 0, gz = 0;
-    const gate = new T.Group(); scene.add(gate);
-    const gateMesh = new T.Mesh(gm.geometry, Mo.material('solid')); gateMesh.castShadow = true; gate.add(gateMesh);
-    const portalU = { uTime: { value: 0 }, uHeat: { value: 0 } };
-    const portalGeo = new T.PlaneGeometry(gm.span - 0.24, gm.height - 0.1); portalGeo.rotateY(PI / 2); portalGeo.translate(0, (gm.height - 0.1) / 2, 0);
-    const portal = new T.Mesh(portalGeo, new T.ShaderMaterial({
-      uniforms: portalU, transparent: true, depthWrite: false, blending: T.AdditiveBlending, side: T.DoubleSide,
-      vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `uniform float uTime; uniform float uHeat; varying vec2 vUv;
-        void main(){
-          vec2 p = vUv - vec2(0.5, 0.0);
-          float arch = step(length(vec2(p.x, max(p.y - 0.5, 0.0) * 0.9)), 0.5);
-          float scan = 0.5 + 0.5 * sin(vUv.y * 40.0 - uTime * 6.0);
-          float base = pow(1.0 - vUv.y, 2.0);
-          float a = arch * (0.18 + 0.35 * base + 0.12 * scan * base) * (1.0 + uHeat);
-          gl_FragColor = vec4(vec3(1.0, 0.33, 0.16) * a, a);
-        }`,
-    }));
-    portal.renderOrder = 4; gate.add(portal);
-
     // ---------------------------------------------------------------- map layout (also sc.setMap)
     const fitPts = [];
     function layoutMap() {
-      // bounds: land cells (or the track for stand-in geometry)
-      minX = 1e9; maxX = -1e9; minZ = 1e9; maxZ = -1e9;
-      const grow = (x, z) => { if (x < minX) minX = x; if (x > maxX) maxX = x; if (z < minZ) minZ = z; if (z > maxZ) maxZ = z; };
-      if (geom.cellKind) {
-        for (let i = 0; i < geom.cols * geom.rows; i++) if (geom.cellKind(i) !== CK.WATER) {
-          const x = geom.gridOrigin.x + (i % geom.cols), z = geom.gridOrigin.z + ((i / geom.cols) | 0);
-          grow(x, z); grow(x + 1, z + 1);
-        }
-      }
-      for (let i = 0; i < track.N; i++) grow(track.pts[i * 2] + track.nrm[i * 2] * 1.2, track.pts[i * 2 + 1] + track.nrm[i * 2 + 1] * 1.2);
+      W.setMap(geom);
+      const wb = W.bounds;
+      minX = wb.minX; maxX = wb.maxX; minZ = wb.minZ; maxZ = wb.maxZ;
       sc.bounds = { minX, maxX, minZ, maxZ };
       cx = (minX + maxX) / 2; cz = (minZ + maxZ) / 2;
       key.target.position.set(cx, 0, cz);
@@ -569,27 +299,24 @@
       cam.position.copy(key.position); cam.lookAt(key.target.position); cam.updateMatrixWorld(true);
       const inv = cam.matrixWorldInverse;
       let l = 1e9, r = -1e9, b = 1e9, t = -1e9, n = 1e9, f = -1e9;
-      for (const x of [minX, maxX]) for (const z of [minZ, maxZ]) for (const y of [-0.9, 2.4]) {
+      for (const x of [minX - 1.6, maxX + 1.6]) for (const z of [minZ, maxZ]) for (const y of [W.WATER_Y - 0.2, wb.maxY + 1.2]) {
         _v.set(x, y, z).applyMatrix4(inv);
         l = Math.min(l, _v.x); r = Math.max(r, _v.x); b = Math.min(b, _v.y); t = Math.max(t, _v.y); n = Math.min(n, -_v.z); f = Math.max(f, -_v.z);
       }
       cam.left = l - 0.3; cam.right = r + 0.3; cam.bottom = b - 0.3; cam.top = t + 0.3; cam.near = Math.max(0.1, n - 1); cam.far = f + 1;
       cam.updateProjectionMatrix();
-      buildBoard();
       // beacon
       const bc = geom.beaconCenter || { x: geom.gridOrigin.x + geom.cols * geom.cellSize / 2, z: geom.gridOrigin.z + geom.rows * geom.cellSize / 2 };
       bcx = bc.x; bcz = bc.z; sc.beaconPos = { x: bcx, z: bcz };
       const by = geom.heightAt ? Math.max(0, geom.heightAt(bcx + 0.01, bcz + 0.01)) : 0;
       beacon.position.set(bcx, by, bcz);
       pulse.position.set(bcx, by + 0.012, bcz); pulseU.uC.value.set(bcx, bcz);
-      // gate
-      geom.pointAt(0, tmpP); geom.tangentAt(0, tmpT);
-      gx = geom.gate ? geom.gate.x : tmpP.x; gz = geom.gate ? geom.gate.z : tmpP.z;
-      gate.position.set(gx, TRACK_Y, gz); gate.rotation.y = Mo.aimAngle(tmpT.x, tmpT.z);
-      // camera fit points
+      // camera fit points: the island's footprint at ground and at mid height, the Beacon, the portals
       fitPts.length = 0;
-      for (const x of [minX, maxX]) for (const z of [minZ, maxZ]) for (const y of [-0.4, 0.4]) fitPts.push(new T.Vector3(x, y, z));
-      fitPts.push(new T.Vector3(bcx, by + 1.6, bcz), new T.Vector3(gx, TRACK_Y + gm.height, gz));
+      for (const x of [minX, maxX]) for (const z of [minZ, maxZ]) for (const y of [0, wb.maxY * 0.5]) fitPts.push(new T.Vector3(x, y, z));
+      fitPts.push(new T.Vector3(bcx, by + 1.6, bcz));
+      if (geom.entry) fitPts.push(new T.Vector3(geom.entry.x - 0.3, (geom.entry.y || 0) + 1.2, geom.entry.z));
+      if (geom.exit) fitPts.push(new T.Vector3(geom.exit.x + 0.3, (geom.exit.y || 0) + 1.2, geom.exit.z));
     }
     layoutMap();
 
@@ -660,7 +387,7 @@
         if (!A) continue;
         any = true;
         const x = geom.gridOrigin.x + (c + 0.5) * geom.cellSize, z = geom.gridOrigin.z + (r + 0.5) * geom.cellSize;
-        _m.compose(_v.set(x, Math.max(0, cellTop(i)) + 0.012, z), _q.identity(), _s.set(geom.cellSize * 0.98, 1, geom.cellSize * 0.98));
+        _m.compose(_v.set(x, cellTop(i) + 0.014, z), _q.identity(), _s.set(geom.cellSize * 0.98, 1, geom.cellSize * 0.98));
         ipush(cells, _m, R, G, B, 1, P, 0, 0);
       }
       iflush(cells); cells.mesh.visible = any; cellsDirty = false;
@@ -670,6 +397,7 @@
     const PMAX = 4096;
     const pPos = new Float32Array(PMAX * 3), pCol = new Float32Array(PMAX * 3), pSize = new Float32Array(PMAX), pAlpha = new Float32Array(PMAX);
     const pVel = new Float32Array(PMAX * 3), pLife = new Float32Array(PMAX), pMax = new Float32Array(PMAX), pGrav = new Float32Array(PMAX), pDrag = new Float32Array(PMAX), pS0 = new Float32Array(PMAX), pFlick = new Float32Array(PMAX);
+    const pFloor = new Float32Array(PMAX);   // ground under the emission point: particles bounce there
     let pHead = 0, pAlive = 0;
     const pg = new T.BufferGeometry();
     const pPosA = new T.BufferAttribute(pPos, 3).setUsage(T.DynamicDrawUsage), pColA = new T.BufferAttribute(pCol, 3).setUsage(T.DynamicDrawUsage);
@@ -692,6 +420,7 @@
       pVel[i * 3] = vx; pVel[i * 3 + 1] = vy; pVel[i * 3 + 2] = vz;
       pCol[i * 3] = r; pCol[i * 3 + 1] = g; pCol[i * 3 + 2] = b;
       pS0[i] = size; pSize[i] = size; pLife[i] = life; pMax[i] = life; pGrav[i] = grav; pDrag[i] = drag; pFlick[i] = flick || 0; pAlpha[i] = 1;
+      pFloor[i] = Math.min(y, groundAt(x, z)) + 0.02;
     }
     const load = () => clamp(pAlive / (PMAX * 0.8), 0, 1);
     function thin(n) { return Math.max(1, Math.round(n * clamp(1 - load() * 0.85, 0.15, 1))); }
@@ -705,7 +434,7 @@
         const d = Math.exp(-pDrag[i] * dt);
         pVel[i * 3] *= d; pVel[i * 3 + 1] = pVel[i * 3 + 1] * d + pGrav[i] * dt; pVel[i * 3 + 2] *= d;
         pPos[i * 3] += pVel[i * 3] * dt; pPos[i * 3 + 1] += pVel[i * 3 + 1] * dt; pPos[i * 3 + 2] += pVel[i * 3 + 2] * dt;
-        if (pPos[i * 3 + 1] < TRACK_Y + 0.02 && pVel[i * 3 + 1] < 0) { pPos[i * 3 + 1] = TRACK_Y + 0.02; pVel[i * 3 + 1] *= -0.3; }
+        if (pPos[i * 3 + 1] < pFloor[i] && pVel[i * 3 + 1] < 0) { pPos[i * 3 + 1] = pFloor[i]; pVel[i * 3 + 1] *= -0.3; }
         const t = pLife[i] / pMax[i];
         let a = t < 0.7 ? t / 0.7 : 1; a = Math.min(a, (1 - t) * 12 + 0.0);
         if (pFlick[i] > 0) a *= 0.6 + 0.4 * Math.sin((pLife[i] * 37 + i) * pFlick[i]);
@@ -729,10 +458,10 @@
         void main(){ float h = vUv.y; float a = pow(1.0 - h, 1.6) * (0.25 + 1.4 * pow(vF, 2.0)) * vA; gl_FragColor = vec4(vC * a * 2.0, clamp(a, 0.0, 1.0)); }`,
     });
     const columns = makeInst(scene, Mo.fxGeometry('column'), colMat, 24, { order: 8 });
-    const colRec = []; for (let i = 0; i < 24; i++) colRec.push({ t: 1, life: 0, x: 0, z: 0, c: new T.Color(), r: 0.35, h: 6 });
+    const colRec = []; for (let i = 0; i < 24; i++) colRec.push({ t: 1, life: 0, x: 0, y: 0, z: 0, c: new T.Color(), r: 0.35, h: 6 });
     let colHead = 0;
     const shardMesh = makeInst(scene, Mo.fxGeometry('shard'), Mo.material('solid'), 320);
-    const shardRec = []; for (let i = 0; i < 320; i++) shardRec.push({ t: 0, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, wx: 0, wy: 0, s: 1 });
+    const shardRec = []; for (let i = 0; i < 320; i++) shardRec.push({ t: 0, x: 0, y: 0, z: 0, floor: 0, vx: 0, vy: 0, vz: 0, rx: 0, ry: 0, wx: 0, wy: 0, s: 1 });
     let shardHead = 0;
 
     // bolts: dynamic ribbon mesh
@@ -766,7 +495,7 @@
     const cap = Mo.buildCapsule();
     const capTop = makeInst(scene, cap.top, Mo.material('solid'), 24, { cast: true });
     const capBot = makeInst(scene, cap.bottom, Mo.material('solid'), 24, { cast: true });
-    const capRec = []; for (let i = 0; i < 24; i++) capRec.push({ on: false, t: 0, x: 0, z: 0, ri: 0, shake: 0, open: 0, opened: false, onOpen: null, seed: 0, fountain: 0 });
+    const capRec = []; for (let i = 0; i < 24; i++) capRec.push({ on: false, t: 0, x: 0, z: 0, gy: 0, ri: 0, shake: 0, open: 0, opened: false, onOpen: null, seed: 0, fountain: 0 });
     let capHead = 0;
 
     // edge glow + shake + slow-mo
@@ -848,6 +577,7 @@
     }
 
     // ---------------------------------------------------------------- quality
+    const world = W;
     function applyQuality() {
       const q = QUALITY[sc.quality];
       const dpr = Math.min(globalThis.devicePixelRatio || 1, q.dpr);
@@ -863,7 +593,7 @@
         allMaterials.forEach((m) => (m.needsUpdate = true));
       }
       compU.uBloom.value = q.bloom; compU.uRes.value.set(W, H);
-      starU.uDpr.value = dpr;
+      world.setQuality(sc.quality);
       frame();
     }
     sc.setQuality = function (q) {
@@ -877,10 +607,7 @@
     sc.resize = function (w, h, insets) {
       view.w = Math.max(1, w | 0); view.h = Math.max(1, h | 0);
       if (insets) view.insets = { top: insets.top || 0, right: insets.right || 0, bottom: insets.bottom || 0, left: insets.left || 0 };
-      skyU.uAspect.value = view.w / view.h; starU.uAspect.value = view.w / view.h;
-      // planet placement adapts to orientation: lower-left limb
-      const asp = view.w / view.h;
-      if (asp >= 1) skyU.uPlanet.value.set(-0.5 * asp - 0.18, -0.92, 0.86); else skyU.uPlanet.value.set(-0.5 * asp - 0.1, -0.78, 0.62);
+      skyU.uAspect.value = view.w / view.h;
       applyQuality();
     };
     sc.setPitch = function (deg) { sc.pitchDeg = deg; frame(); };
@@ -942,6 +669,28 @@
       out.x = (_v.x + 1) / 2 * view.w; out.y = (1 - _v.y) / 2 * view.h; out.z = _v.z; out.visible = _v.z < 1;
       return out;
     };
+    /** pointer ray vs the terrain (cubes, ramps, the sea): out{x,y,z} of the first hit; false if none */
+    sc.pickSurface = function (px, py, out) {
+      const nx = px / view.w * 2 - 1, ny = -(py / view.h * 2 - 1);
+      _v.set(nx, ny, -1).unproject(camera); _v2.set(nx, ny, 1).unproject(camera); _v2.sub(_v).normalize();
+      if (_v2.y > -1e-4) return false;
+      const top = W.bounds.maxY + 0.3, bot = W.WATER_Y;
+      const t0 = Math.max(0, (top - _v.y) / _v2.y), t1 = (bot - _v.y) / _v2.y;
+      const at = (t, o) => { o.x = _v.x + _v2.x * t; o.y = _v.y + _v2.y * t; o.z = _v.z + _v2.z * t; return o; };
+      const step = 0.04;
+      let prev = t0;
+      for (let t = t0; t <= t1 + step; t += step) {
+        at(t, out);
+        if (out.y <= groundAt(out.x, out.z)) {
+          let a = prev, b = t;
+          for (let k = 0; k < 12; k++) { const m = (a + b) / 2; at(m, out); if (out.y <= groundAt(out.x, out.z)) b = m; else a = m; }
+          at(b, out);
+          return true;
+        }
+        prev = t;
+      }
+      return false;
+    };
     sc.screenToGround = function (px, py, out, planeY) {
       const nx = px / view.w * 2 - 1, ny = -(py / view.h * 2 - 1);
       _v.set(nx, ny, -1).unproject(camera); _v2.set(nx, ny, 1).unproject(camera);
@@ -955,17 +704,8 @@
     };
 
     // ---------------------------------------------------------------- pressure / beacon
-    const pc = PRESSURE_COLORS.map((h) => new T.Color(h).convertSRGBToLinear());
-    sc.setPressure = function (p) {
-      p = clamp(p, 0, 1); sc.pressure = p;
-      const col = trackU.uColor.value;
-      if (p < 0.5) col.copy(pc[0]);
-      else { const t = (p - 0.5) / 0.4; if (t < 0.5) col.copy(pc[0]).lerp(pc[1], t * 2); else col.copy(pc[1]).lerp(pc[2], Math.min(1, (t - 0.5) * 2)); }
-      col.multiplyScalar(1.15);
-      trackU.uSpeed.value = 1.3 + smooth((p - 0.5) / 0.4) * 1.5 + (p >= 0.9 ? 1.8 : 0);
-      trackU.uHeat.value = p >= 0.85 ? smooth((p - 0.85) / 0.1) : 0;
-      portalU.uHeat.value = smooth((p - 0.5) / 0.5) * 1.2;
-    };
+    /** overrun pressure 0..1: lane flow colour and speed, heartbeat at 0.85+, portal heat */
+    sc.setPressure = function (p) { p = clamp(p, 0, 1); sc.pressure = p; W.setPressure(p); };
     sc.setPressure(0);
     sc.setBeaconLevel = function (n) {
       beaconState.level = n;
@@ -990,8 +730,6 @@
       bFacets.fx.setXYZW(0, flare * 0.15, 1 + over + flare * 1.2, 7, 0); bFacets.fx.needsUpdate = true;
       pulseU.uT.value = t; pulseU.uI.value = b.pulseI;
       if (t > 0.8) pulse.visible = false;
-      // when the ring reaches the track: flash + a runner packet around the loop starting at the gate
-      trackU.uFlash.value = 0; trackU.uRunI.value = 0;
     }
 
     // ---------------------------------------------------------------- effects API
@@ -999,7 +737,7 @@
     sc.fx = fx;
     fx.burst = function (x, z, color, count, o) {
       o = o || {};
-      const y = o.y === undefined ? 0.35 : o.y, n = thin(count || 16), sp = o.speed || 2.6;
+      const y = o.y === undefined ? groundAt(x, z) + 0.35 : o.y, n = thin(count || 16), sp = o.speed || 2.6;
       lin(color === undefined ? 0xFFDCA0 : color, _c); const br = o.bright || 2.2;
       for (let i = 0; i < n; i++) {
         const a = Math.random() * TAU, u = Math.random(), s = sp * (0.35 + 0.65 * Math.random());
@@ -1014,12 +752,12 @@
     fx.ring = function (x, z, radius, color, o) {
       o = o || {};
       const r = ringRec[ringHead]; ringHead = (ringHead + 1) % ringRec.length;
-      r.t = 0; r.life = o.life || 0.45; r.x = x; r.z = z; r.y = o.y === undefined ? 0.03 : o.y; r.r0 = o.r0 === undefined ? radius * 0.15 : o.r0; r.r1 = radius; lin(color === undefined ? 0xFFDCA0 : color, r.c); r.a = o.alpha || 1.6; r.w = o.width || 1;
+      r.t = 0; r.life = o.life || 0.45; r.x = x; r.z = z; r.y = o.y === undefined ? groundAt(x, z) + 0.03 : o.y; r.r0 = o.r0 === undefined ? radius * 0.15 : o.r0; r.r1 = radius; lin(color === undefined ? 0xFFDCA0 : color, r.c); r.a = o.alpha || 1.6; r.w = o.width || 1;
     };
     fx.column = function (x, z, color, o) {
       o = o || {};
       const r = colRec[colHead]; colHead = (colHead + 1) % colRec.length;
-      r.t = 0; r.life = o.life || 1.0; r.x = x; r.z = z; lin(color === undefined ? 0xFFE3C2 : color, r.c); r.r = o.radius || 0.36; r.h = o.height || 6;
+      r.t = 0; r.life = o.life || 1.0; r.x = x; r.z = z; r.y = groundAt(x, z) + 0.02; lin(color === undefined ? 0xFFE3C2 : color, r.c); r.r = o.radius || 0.36; r.h = o.height || 6;
     };
     fx.bolt = function (points, color, o) {
       o = o || {};
@@ -1051,11 +789,11 @@
     fx.shards = function (x, z, count, o) {
       o = o || {};
       const n = Math.max(2, Math.round((count || 8) * clamp(1 - load() * 0.6, 0.4, 1)));
-      const y = TRACK_Y + 0.15;
+      const gy = groundAt(x, z), y = gy + 0.15;
       for (let i = 0; i < n; i++) {
         const r = shardRec[shardHead]; shardHead = (shardHead + 1) % shardRec.length;
         const a = Math.random() * TAU, s = 1.2 + Math.random() * 1.8;
-        r.t = 1.1 + Math.random() * 0.5; r.x = x; r.y = y; r.z = z; r.vx = Math.cos(a) * s; r.vz = Math.sin(a) * s; r.vy = 1.5 + Math.random() * 2.2;
+        r.t = 1.1 + Math.random() * 0.5; r.x = x; r.y = y; r.z = z; r.floor = gy + 0.03; r.vx = Math.cos(a) * s; r.vz = Math.sin(a) * s; r.vy = 1.5 + Math.random() * 2.2;
         r.rx = Math.random() * TAU; r.ry = Math.random() * TAU; r.wx = (Math.random() - 0.5) * 18; r.wy = (Math.random() - 0.5) * 18; r.s = (o.scale || 1) * (0.7 + Math.random() * 0.7);
       }
       fx.burst(x, z, 0xFF5A3C, Math.round(n * 1.5), { y: y + 0.05, speed: 2.2, life: 0.5, size: 0.08 });
@@ -1075,22 +813,22 @@
       const ri = Mo.rarityIndex(rarity);
       const r = capRec[capHead]; capHead = (capHead + 1) % capRec.length;
       const rm = sc.reducedMotion || o.reducedMotion;
-      r.on = true; r.t = 0; r.x = x; r.z = z; r.ri = ri; r.shake = SHAKE[ri] * (rm ? 0.4 : 1); r.opened = false; r.onOpen = o.onOpen || null; r.seed = Math.random() * 10; r.fountain = 0; r.rm = rm;
+      r.on = true; r.t = 0; r.x = x; r.z = z; r.gy = groundAt(x, z); r.ri = ri; r.shake = SHAKE[ri] * (rm ? 0.4 : 1); r.opened = false; r.onOpen = o.onOpen || null; r.seed = Math.random() * 10; r.fountain = 0; r.rm = rm;
       r.open = DROP + BOUNCE + r.shake;
       return { openAt: r.open };
     };
     function openCapsule(r) {
-      const rc = Mo.RARITY_COLOR[r.ri], ri = r.ri;
+      const rc = Mo.RARITY_COLOR[r.ri], ri = r.ri, cy = r.gy + CAP_REST;
       lin(rc, _c);
-      emit(r.x, CAP_REST, r.z, 0, 0, 0, 1.2 + _c.r * 2, 1.2 + _c.g * 2, 1.2 + _c.b * 2, 1.3 + ri * 0.25, 0.22 + ri * 0.03, 0, 0, 0);
-      emit(r.x, CAP_REST, r.z, 0, 0.2, 0, _c.r * 2.5, _c.g * 2.5, _c.b * 2.5, 2.4 + ri * 0.4, 0.45 + ri * 0.05, 0, 0, 0);
-      fx.burst(r.x, r.z, rc, BURST[ri], { y: CAP_REST, speed: 2.2 + ri * 0.35, life: 0.55 + ri * 0.08, size: 0.1 });
-      fx.burst(r.x, r.z, 0xFFFFFF, 6 + ri * 2, { y: CAP_REST, speed: 1.4, life: 0.3, size: 0.12, bright: 3 });
-      fx.ring(r.x, r.z, 0.7 + ri * 0.18, rc, { y: 0.05, life: 0.45 + ri * 0.05, alpha: 2 });
+      emit(r.x, cy, r.z, 0, 0, 0, 1.2 + _c.r * 2, 1.2 + _c.g * 2, 1.2 + _c.b * 2, 1.3 + ri * 0.25, 0.22 + ri * 0.03, 0, 0, 0);
+      emit(r.x, cy, r.z, 0, 0.2, 0, _c.r * 2.5, _c.g * 2.5, _c.b * 2.5, 2.4 + ri * 0.4, 0.45 + ri * 0.05, 0, 0, 0);
+      fx.burst(r.x, r.z, rc, BURST[ri], { y: cy, speed: 2.2 + ri * 0.35, life: 0.55 + ri * 0.08, size: 0.1 });
+      fx.burst(r.x, r.z, 0xFFFFFF, 6 + ri * 2, { y: cy, speed: 1.4, life: 0.3, size: 0.12, bright: 3 });
+      fx.ring(r.x, r.z, 0.7 + ri * 0.18, rc, { y: r.gy + 0.05, life: 0.45 + ri * 0.05, alpha: 2 });
       if (ri >= 2) fx.column(r.x, r.z, rc, { life: 0.8 + ri * 0.12, radius: 0.3 + ri * 0.03 });
       if (ri >= 3) r.fountain = 0.5 + (ri - 3) * 0.2;
       if (ri >= 4 && !r.rm) { fx.edgeGlow(ri === 6 ? 0xFF6A3D : rc, ri >= 5 ? 0.65 : 0.55); fx.shake(ri >= 5 ? 0.45 : 0.25); }
-      if (ri >= 5) { fx.ring(r.x, r.z, 2.2, ri === 6 ? Mo.MYTHIC_COLOR2 : rc, { y: 0.05, life: 0.9, alpha: 1.6 }); if (!r.rm) sc.slowMo(0.55, 0.35); }
+      if (ri >= 5) { fx.ring(r.x, r.z, 2.2, ri === 6 ? Mo.MYTHIC_COLOR2 : rc, { y: r.gy + 0.05, life: 0.9, alpha: 1.6 }); if (!r.rm) sc.slowMo(0.55, 0.35); }
       if (r.onOpen) r.onOpen();
     }
     function updateCapsules(dt) {
@@ -1099,21 +837,22 @@
         r.t += dt;
         const t = r.t;
         let y, rx = 0, rz = 0, sep = 0, sc2 = 1, seam = 0.4;
-        if (t < DROP) { const u = t / DROP; y = CAP_REST + (1 - u * u) * 3.2; }
-        else if (t < DROP + BOUNCE) { const u = (t - DROP) / BOUNCE; y = CAP_REST + Math.sin(u * PI) * 0.14; if (u < 0.05) fx.ring(r.x, r.z, 0.45, 0xDDE6F5, { y: 0.06, life: 0.25, alpha: 0.8 }); }
+        const rest = r.gy + CAP_REST;
+        if (t < DROP) { const u = t / DROP; y = rest + (1 - u * u) * 3.2; }
+        else if (t < DROP + BOUNCE) { const u = (t - DROP) / BOUNCE; y = rest + Math.sin(u * PI) * 0.14; if (u < 0.05) fx.ring(r.x, r.z, 0.45, 0xDDE6F5, { y: r.gy + 0.06, life: 0.25, alpha: 0.8 }); }
         else if (t < r.open) {
-          y = CAP_REST; const u = (t - DROP - BOUNCE) / Math.max(r.shake, 1e-3);
+          y = rest; const u = (t - DROP - BOUNCE) / Math.max(r.shake, 1e-3);
           const amp = 0.05 + 0.18 * u;
           rx = Math.sin(t * 46 + r.seed) * amp; rz = Math.cos(t * 39 + r.seed) * amp;
           seam = 0.4 + u * 2.2 + Math.sin(t * 60) * 0.3 * u;
         } else {
           if (!r.opened) { r.opened = true; openCapsule(r); }
           const u = (t - r.open) / 0.32;
-          y = CAP_REST; sep = u; sc2 = Math.max(0, 1 - u); seam = 3 * (1 - u);
+          y = rest; sep = u; sc2 = Math.max(0, 1 - u); seam = 3 * (1 - u);
           if (r.fountain > 0) {
             r.fountain -= dt; lin(Mo.RARITY_COLOR[r.ri], _c);
             const n = Math.max(1, Math.round(thin(3)));
-            for (let i = 0; i < n; i++) { const a = Math.random() * TAU, s = 0.5 + Math.random() * 0.8; emit(r.x, 0.3, r.z, Math.cos(a) * s, 4 + Math.random() * 2.5, Math.sin(a) * s, _c.r * 2.4, _c.g * 2.4, _c.b * 2.4, 0.08, 1.0, -8, 0.6, 0); }
+            for (let i = 0; i < n; i++) { const a = Math.random() * TAU, s = 0.5 + Math.random() * 0.8; emit(r.x, r.gy + 0.3, r.z, Math.cos(a) * s, 4 + Math.random() * 2.5, Math.sin(a) * s, _c.r * 2.4, _c.g * 2.4, _c.b * 2.4, 0.08, 1.0, -8, 0.6, 0); }
           }
           if (u >= 1 && r.fountain <= 0) { r.on = false; continue; }
           if (u >= 1) continue;
@@ -1143,7 +882,7 @@
         if (r.t >= 1) continue;
         r.t += dt / r.life; if (r.t >= 1) continue;
         const grow = smooth(r.t * 5), a = (1 - smooth((r.t - 0.35) / 0.65)) * 1.0, rad = r.r * (1 + r.t * 0.4);
-        _m.compose(_v.set(r.x, 0.02, r.z), _q.identity(), _s.set(rad, r.h * grow, rad));
+        _m.compose(_v.set(r.x, r.y, r.z), _q.identity(), _s.set(rad, r.h * grow, rad));
         ipush(columns, _m, r.c.r, r.c.g, r.c.b, a, 0, 0, 0);
       }
     }
@@ -1152,7 +891,7 @@
         if (r.t <= 0) continue;
         r.t -= dt; if (r.t <= 0) continue;
         r.vy -= 9 * dt; r.x += r.vx * dt; r.y += r.vy * dt; r.z += r.vz * dt;
-        if (r.y < TRACK_Y + 0.03) { r.y = TRACK_Y + 0.03; r.vy *= -0.35; r.vx *= 0.6; r.vz *= 0.6; r.wx *= 0.6; r.wy *= 0.6; }
+        if (r.y < r.floor) { r.y = r.floor; r.vy *= -0.35; r.vx *= 0.6; r.vz *= 0.6; r.wx *= 0.6; r.wy *= 0.6; }
         r.rx += r.wx * dt; r.ry += r.wy * dt;
         const s = r.s * Math.min(1, r.t / 0.3);
         _e.set(r.rx, r.ry, 0); _q.setFromEuler(_e);
@@ -1242,11 +981,12 @@
        * flash: 0..1 white hit flash. armor (enemies): hex rim colour or -1 (none). Units add plinth,
        * halo, ground glow and aura particles automatically; enemies add their armor rim and shell.
        */
-      push(x, y, z, rotY, scale, tint, flash, armor) {
+      push(x, y, z, rotY, scale, tint, flash, armor, pitch) {
         if (this.n >= this.max) return -1;
         const i = this.n;
         const s = scale === undefined ? 1 : scale;
         _q.setFromAxisAngle(Y, rotY || 0);
+        if (pitch) { _q2.setFromAxisAngle(ZA, pitch); _q.multiply(_q2); }   // nose up a ramp (models face +X)
         _m.compose(_v.set(x, y, z), _q, _s.set(s, s, s));
         let tr = 1, tg = 1, tb = 1;
         if (tint !== undefined && tint !== null && tint >= 0) { lin(tint); tr = _c.r; tg = _c.g; tb = _c.b; }
@@ -1290,6 +1030,7 @@
           }
           if (this.shell) {
             _q.setFromAxisAngle(Y, rotY || 0);
+            if (pitch) { _q2.setFromAxisAngle(ZA, pitch); _q.multiply(_q2); }
             _m.compose(_v.set(x, y, z), _q, _s.set(s, s, s));
             const a = 0.35 + fl * 1.8 + 0.08 * Math.sin(sc.time * 9 + x * 5);
             lin(0x7FD8FF); ipush(this.shell, _m, _c.r, _c.g, _c.b, a, 0, 0, 0);
@@ -1336,8 +1077,14 @@
       sc.time += fdt;
       const t = sc.time;
       Mo.shared.uTime.value = t;
-      skyU.uTime.value = t; starU.uTime.value = t; trackU.uTime.value = t; portalU.uTime.value = t; cellMat.uniforms.uTime.value = t; compU.uTime.value = t;
+      skyU.uTime.value = t; cellMat.uniforms.uTime.value = t; compU.uTime.value = t;
+      W.update(fdt, t);
       updateBeacon(fdt);
+      // drifting pollen over the island (a few at a time; none when the particle pool is busy)
+      if (!sc.reducedMotion && Math.random() < fdt * 9 * (1 - load())) {
+        const x = minX + Math.random() * (maxX - minX), z = minZ + Math.random() * (maxZ - minZ), gy = groundAt(x, z);
+        if (gy > W.WATER_Y + 0.01) emit(x, gy + 0.25 + Math.random() * 0.6, z, (Math.random() - 0.3) * 0.12, 0.03, (Math.random() - 0.5) * 0.1, 1.1, 1.05, 0.85, 0.035, 4 + Math.random() * 3, 0.01, 0.15, 2);
+      }
       updateParticles(fdt); updateRings(fdt); updateColumns(fdt); updateShards(fdt); updateBolts(fdt); updateTracers(fdt); updateCapsules(fdt);
       if (cellsDirty) rebuildCells();
       for (const b of batches) b.flush();
@@ -1392,7 +1139,8 @@
     };
 
     sc.popScale = popScale;
-    sc.trackPointAt = function (s, out) { geom.pointAt(((s % track.L) + track.L) % track.L, out); out.y = TRACK_Y; return out; };
+    sc.trackPointAt = function (s, out) { geom.pointAt(s, out); out.y = geom.pathY ? geom.pathY(s) : 0; return out; };
+    sc.setReducedMotion = function (v) { sc.reducedMotion = !!v; W.setReducedMotion(sc.reducedMotion); };
     sc.dispose = function () { batches.slice().forEach((b) => b.dispose()); [rtScene, rtA, rtA2, rtB, rtB2].forEach((t) => t && t.dispose()); renderer.dispose(); };
 
     sc.resize(canvas.clientWidth || canvas.width || 800, canvas.clientHeight || canvas.height || 600);
@@ -1430,31 +1178,34 @@
     };
   }
 
-  LO.scene = { create, popScale, standInGeom, QUALITY, TRACK_Y, FROST };
+  LO.scene = { create, popScale, standInGeom, QUALITY, FROST };
 })();
 
 /* ============================================================ API (contract for render.js)
  * LO.scene.create(canvas, geom, { quality:'high'|'medium'|'low', autoQuality=true, reducedMotion, preserveDrawingBuffer }) -> sc
- *   geom = { cols, rows, cellSize, gridOrigin:{x,z} (corner of cell 0,0), pathLength, pointAt(s,out), tangentAt(s,out), gate:{x,z} }
- *   Beacon sits on the middle 2x1 cells (cols floor(cols/2)-1..floor(cols/2), row floor(rows/2)).
+ *   geom = render.js sceneGeom(game.geo): { cols, rows, cellSize, gridOrigin:{x,z} (corner of cell 0,0), pathLength,
+ *     pointAt(s,out), tangentAt(s,out), pathY(s), gate/entry/exit {x,z,y}, open, seed, beaconCenter, levelHeight,
+ *     cellKind, cellLevel, rampAt, laneCells, heightAt }
  * sc.scene / sc.camera / sc.renderer             three.js objects (renderer.info.autoReset is false; sc.stats has per-frame calls)
  * sc.render(dt)                                  advance effects by dt (s) and draw. Clears all immediate-mode instances afterwards.
  * sc.resize(w, h, insets?)                       CSS px; insets {top,right,bottom,left} px covered by HUD -> ring fits the free area
  * sc.setQuality(q) / sc.quality / sc.autoQuality / sc.onQualityChange(q)   auto drops a level after 3 s above 18 ms
  * sc.setPitch(deg)                               default LO.models.STYLE.camera.pitchDeg (15); 0 = pure overhead
- * sc.setPressure(p 0..1)                         track strip colour, pulse speed, heartbeat at 0.85+
+ * sc.setPressure(p 0..1)                         lane flow colour and speed, heartbeat at 0.85+, portal heat
+ * sc.groundAt(x,z) -> y                          ground height (terrain, ramps; the sea off the island)
+ * sc.pickSurface(px,py,out) -> bool              pointer ray vs the terrain, out{x,y,z}
+ * sc.world                                       LO.world instance (island, water, props, portals)
  * sc.setBeaconLevel(n) / sc.pulseBeacon(level?)  facets lit = min(n,12); pulse = shockwave over board + runner around the track
  * sc.worldToScreen(x,y,z,out) -> out{x,y (CSS px), z, visible}
  * sc.screenToGround(px,py,out,planeY=0) -> bool  ray vs y=planeY plane, out{x,y,z}
  * sc.cellCenter(c,r,out) -> out{x,y,z} / sc.cellAt(x,z,out) -> bool (out{c,r})
  * sc.highlightCell(c,r,state)                    state: 'hover'|'valid'|'invalid'|'selected'|'target'|null (persistent)
  * sc.setCellAura(c,r,hex,intensity) / sc.clearAuras() / sc.clearHighlights()   persistent soft squares under cells
- * sc.trackY                                      height of the track floor (place enemies at y = sc.trackY)
- * sc.trackPointAt(s,out)                         geom.pointAt with wrap, out.y = trackY
+ * sc.trackPointAt(s,out)                         geom.pointAt, out.y = ground under the lane (geom.pathY)
  * sc.createBatch(model, max, {castShadow=true, plinth=true}) -> batch   one InstancedMesh per model (spinners animate in-shader)
- *   batch.push(x, y, z, rotY, scale=1, tint=-1, flash=0, armor=-1) -> index | -1 when full   (IMMEDIATE MODE: every frame)
- *     units (model from buildUnit): y = 0; adds plinth (rarity colour + pips), halo, ground glow, aura particles automatically.
- *     enemies (model from buildEnemy): y = sc.trackY; armor = LO.models.ARMOR_COLOR.plated/.shielded or -1; tint LO.scene.FROST for slow.
+ *   batch.push(x, y, z, rotY, scale=1, tint=-1, flash=0, armor=-1, pitch=0) -> index | -1 when full   (IMMEDIATE MODE: every frame)
+ *     units (model from buildUnit): y = ground; adds plinth (rarity colour + pips), halo, ground glow, aura particles automatically.
+ *     enemies (model from buildEnemy): y = ground under the lane, pitch = slope angle; armor = LO.models.ARMOR_COLOR.plated/.shielded or -1; tint LO.scene.FROST for slow.
  *   batch.count / batch.dispose()
  * sc.status.stun(x,yTop,z,scale) / .mark(x,yTop,z,scale,hex) / .burn(x,y,z,intensity) / .hp(x,yTop,z,frac,width,hex)   immediate mode
  * sc.reveal(x, z, rarity, { onOpen(), reducedMotion }) -> { openAt }   capsule drop/bounce/shake/split + burst, column (Rare+),

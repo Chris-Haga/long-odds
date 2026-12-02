@@ -284,8 +284,8 @@
     }
   }
   // ---- auto-placement: the sim drops a drawn unit next to the Beacon; move it (free, through the normal
-  // move command) to the empty cell where it reaches the most ring, so a new player sees it fire at once.
-  // Units that reach the whole ring from anywhere stay inward and leave the edge for short-range ones;
+  // move command) to the empty cell where it reaches the most lane, so a new player sees it fire at once.
+  // Units that reach the whole lane from anywhere stay inward and leave the edge for short-range ones;
   // pure support units (auras) go where they touch the most other units.
   function autoPlace(uid) {
     const u = game.getUnit(uid); if (!u) return;
@@ -774,13 +774,13 @@
     }
     if (st.critCd > 0) return;
     st.critCd = game && game.state.enemyCount > 150 ? 0.25 : 0.1;
-    floater(amount > 5000 ? 'crit big' : 'crit', x, (R ? R.sc.trackY : 0) + 0.75, z, fmtBig(amount));
+    floater(amount > 5000 ? 'crit big' : 'crit', x, (R ? R.groundAt(x, z) : 0) + 0.75, z, fmtBig(amount));
   }
   function flushBossDamage(dt) {
     for (const [id, a] of st.bossAcc) {
       a.t += dt;
       if (a.t < 0.35) continue;
-      if (a.amt > 0) floater(a.crit ? 'boss big' : 'boss', a.x, (R ? R.sc.trackY : 0) + 1.2, a.z, fmtBig(a.amt));
+      if (a.amt > 0) floater(a.crit ? 'boss big' : 'boss', a.x, (R ? R.groundAt(a.x, a.z) : 0) + 1.2, a.z, fmtBig(a.amt));
       a.amt = 0; a.crit = false; a.t = 0;
       if (game && !game.state.bosses.some((b) => b.id === id)) st.bossAcc.delete(id);
     }
@@ -828,7 +828,7 @@
     setSel([]);
     closeCraftPick();
     hideCoach();
-    if (won) banner({ k: 'Wave ' + wave + ' cleared', t: 'The ring holds', s: 'Victory', c: 'var(--brass)', d: 2200 });
+    if (won) banner({ k: 'Wave ' + wave + ' cleared', t: 'The island holds', s: 'Victory', c: 'var(--brass)', d: 2200 });
     else banner({ k: p.reason === 'boss' ? 'Boss timer expired' : 'Overrun', t: 'Station lost', s: 'Wave ' + wave, c: 'var(--danger)', d: 1800 });
     setTimeout(() => { if (st.overInfo && M.mode === 'game') showResults(); }, won ? 2300 : 1900);
   }
@@ -840,8 +840,8 @@
     const bd = best ? defById[best.def] : null;
     const recipes = [...st.recipesThisRun];
     const tickets = Object.values(s.ticketsBought || {}).reduce((a, b) => a + b, 0);
-    const title = o.won ? (o.endless ? 'Endless run over' : 'The ring holds') : (o.reason === 'boss' ? 'Boss got away' : 'Station overrun');
-    const sub = o.won ? 'All 40 waves held. The last Overseer is scrap.' : (o.reason === 'boss' ? 'A boss outlived its timer.' : 'Too many Drift on the ring at once.');
+    const title = o.won ? (o.endless ? 'Endless run over' : 'The island holds') : (o.reason === 'boss' ? 'Boss got away' : 'Island overrun');
+    const sub = o.won ? 'All 40 waves held. The last Overseer is scrap.' : (o.reason === 'boss' ? 'A boss outlived its timer.' : 'Too many Drift on the island at once.');
     const slip = $('slip');
     slip.innerHTML = `
       <div class="sl-top"><span>Long Odds \u00b7 Relay Seven</span><span>No.${String((M.meta.runs * 7919) % 1000000).padStart(6, '0')}</span></div>
@@ -1184,10 +1184,10 @@
   // ================================================================= coach marks
   const COACH = [
     { target: () => document.querySelector('.ticket'), title: '1 / 4 \u00b7 Pull a ticket', text: 'Every ticket draws a random defender. The odds are printed right on it. Bronze is cheap; start there.', until: 'unitDrawn' },
-    { target: () => $('tickets'), title: '2 / 4 \u00b7 Pull another', text: 'Each new unit lands where its range reaches the most of the ring. Drag a unit to move it or swap two; moving is free.', until: 'unitDrawn' },
+    { target: () => $('tickets'), title: '2 / 4 \u00b7 Pull another', text: 'Each new unit lands where its range reaches the most of the lane. Drag a unit to move it or swap two; moving is free.', until: 'unitDrawn' },
     // shown only once a pair exists, so it never sits over the board waiting for luck
     { target: () => $('btn-merge'), title: '3 / 4 \u00b7 Merge a pair', text: 'You have two of the same unit. Merge them into a random unit one rarity up: press Merge all, or select one and press Merge.', until: 'merged', next: true, when: () => !!game && game.can.mergeAll().ok },
-    { target: () => $('meter'), title: '4 / 4 \u00b7 Watch this number', text: 'Drift never leaves the ring. If this meter reaches the cap, the station falls. A new wave arrives every 35 seconds.', next: true, last: true },
+    { target: () => $('meter'), title: '4 / 4 \u00b7 Watch this number', text: 'The Drift never leave: whatever reaches the east portal comes back in at the west one. If this meter reaches the cap, the island falls. A new wave arrives every 35 seconds.', next: true, last: true },
   ];
   function startCoach() { st.coach = { i: 0 }; renderCoach(); }
   function hideCoach() { st.coach = null; $('coach').hidden = true; document.querySelectorAll('.coach-glow').forEach((e) => e.classList.remove('coach-glow')); }

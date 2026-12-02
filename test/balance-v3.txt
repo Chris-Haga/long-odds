@@ -1,0 +1,10 @@
+20000 games on 15 workers in 471 s (20 maps x 200 seeds)
+bot      diff    median  p10-p90  win    boss/over  target                    result
+naive    normal  12      12-22    0%     4000/0     dies in waves 8-14        PASS
+basic    normal  32      32-38    0%     3464/527   median 22-32, win <15%    PASS
+planner  normal  40      32-40    47%    1654/461   win 40-70%                PASS
+basic    easy    40      40-40    95%    194/0      win > 50%                 PASS
+planner  hard    38      32-40    26%    1855/1119  win 10-30%                PASS
+planner/normal win by map: 50 43 43 45 45 42 52 49 49 53 53 51 42 51 45 44 45 47 45 54  -> PASS (all 35-75%)
+planner/normal: top unit cinder_regent 21% of damage, Beacon 2.3%; buys all three tiers in 100% of runs
+  first: rare w0 (100%), epic w4 (100%), legendary w9 (100%), hidden w20 (88%), mythic w26 (34%); shapes on board at end median 10; units 31, cells used 112; no_room hits median 507

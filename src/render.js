@@ -8,7 +8,8 @@
  *   R.attach(game, { sound: bool })   subscribe to a game's events (detaches the previous one)
  *   R.frame(dt, alpha)                push every instance and draw (call once per rAF)
  *   R.resize(w, h, insets)            CSS px; insets = area covered by HUD
- *   R.pickCell(px, py) -> cell | -1   ground-plane pick (no raycasts)
+ *   R.pickCell(px, py) -> cell | -1   the pointer ray marched against the terrain (no mesh raycasts)
+ *   R.groundAt(x, z) -> y             ground height (terrain and ramps; the sea off the island)
  *   R.sel / R.hover / R.cursor / R.drag  UI-owned interaction state (see setSelection, setDrag)
  *   R.hooks = { text(kind, x, y, z, text), reveal(p), crafted(p), bossKilled(p) }  set by the UI
  * scene.js is immediate mode, so everything is re-pushed every frame.
@@ -47,12 +48,14 @@
   function sceneGeom(G) {
     return {
       cols: G.cols, rows: G.rows, cellSize: 1, gridOrigin: { x: G.gridMinX, z: G.gridMinZ },
-      pathLength: G.pathLength,
+      pathLength: G.pathLength, open: G.open, seed: G.mapSeed,
       pointAt: (s, out) => G.pathPoint(s, out),
       tangentAt: (s, out) => G.pathTangent(s, out),
-      gate: { x: G.gate.x, z: G.gate.z },
+      pathY: G.pathY,
+      gate: { x: G.gate.x, z: G.gate.z, y: G.gate.y || 0 },
+      entry: G.entry, exit: G.exit, laneCells: G.laneCells,
       beaconCenter: G.beaconCenter, levelHeight: G.levelHeight,
-      cellKind: G.cellKind, cellLevel: G.cellLevel, heightAt: G.heightAt,
+      cellKind: G.cellKind, cellLevel: G.cellLevel, rampAt: G.rampAt, heightAt: G.heightAt,
     };
   }
 
@@ -117,17 +120,18 @@
       if (key === rangeKey) return;
       rangeKey = key;
       if (!u) { ribbon.visible = false; rangeRing.visible = false; return; }
-      const L = G.pathLength, r2 = u.range * u.range, half = 0.42, y = sc.trackY + 0.015;
+      const L = G.pathLength, r2 = u.range * u.range, half = 0.42;
       let n = 0;
       for (let i = 0; i < N_S; i++) {
         const s0 = i * L / N_S, s1 = (i + 1) * L / N_S;
         G.pathPoint((s0 + s1) / 2, pA);
         if ((pA.x - u.x) ** 2 + (pA.z - u.z) ** 2 > r2) continue;
         G.pathPoint(s0, pA); G.pathPoint(s1, pB); G.pathTangent(s0, tg);
+        const y0 = G.pathY(s0) + 0.03, y1 = G.pathY(s1) + 0.03;   // follows the lane up and down its ramps
         const nx = -tg.z * half, nz = tg.x * half;
-        const v = [pA.x + nx, pA.z + nz, pA.x - nx, pA.z - nz, pB.x + nx, pB.z + nz, pB.x - nx, pB.z - nz];
+        const v = [pA.x + nx, y0, pA.z + nz, pA.x - nx, y0, pA.z - nz, pB.x + nx, y1, pB.z + nz, pB.x - nx, y1, pB.z - nz];
         const tri = [0, 1, 2, 1, 3, 2];
-        for (const k of tri) { ribPos[n++] = v[k * 2]; ribPos[n++] = y; ribPos[n++] = v[k * 2 + 1]; }
+        for (const k of tri) { ribPos[n++] = v[k * 3]; ribPos[n++] = v[k * 3 + 1]; ribPos[n++] = v[k * 3 + 2]; }
       }
       ribGeo.setDrawRange(0, n / 3); ribAttr.needsUpdate = true; ribbon.visible = n > 0;
       const rr = Math.min(u.range, 40);
@@ -150,15 +154,19 @@
     function rc(ri) { return Mo.RARITY_COLOR[ri]; }
     function play(name, o) { if (R.sound && LO.audio) LO.audio.play(name, o); }
 
+    // ground height under a point (terrain, ramps; the sea off the island)
+    const gy = (x, z) => sc.groundAt(x, z);
+    R.groundAt = gy;
+
     function celebrate(x, z, ri, kind) {
       const c = rc(ri), fx = sc.fx;
-      fx.burst(x, z, c, 18 + ri * 9, { y: 0.35, speed: 2.2 + ri * 0.3, life: 0.6 + ri * 0.06, size: 0.1 });
-      fx.burst(x, z, 0xFFFFFF, 6 + ri * 2, { y: 0.35, speed: 1.3, life: 0.28, size: 0.12, bright: 3 });
-      fx.ring(x, z, 0.75 + ri * 0.2, c, { y: 0.05, life: 0.5, alpha: 2 });
+      fx.burst(x, z, c, 18 + ri * 9, { speed: 2.2 + ri * 0.3, life: 0.6 + ri * 0.06, size: 0.1 });
+      fx.burst(x, z, 0xFFFFFF, 6 + ri * 2, { speed: 1.3, life: 0.28, size: 0.12, bright: 3 });
+      fx.ring(x, z, 0.75 + ri * 0.2, c, { life: 0.5, alpha: 2 });
       if (ri >= 2) fx.column(x, z, c, { life: 0.8 + ri * 0.12, radius: 0.3 + ri * 0.03 });
       if (ri >= 4 && !sc.reducedMotion) { fx.edgeGlow(ri === 6 ? 0xFF6A3D : c, ri >= 5 ? 0.65 : 0.55); fx.shake(ri >= 5 ? 0.45 : 0.25); }
       if (ri >= 5) {
-        fx.ring(x, z, 2.4, ri === 6 ? Mo.MYTHIC_COLOR2 : c, { y: 0.05, life: 1.0, alpha: 1.6 });
+        fx.ring(x, z, 2.4, ri === 6 ? Mo.MYTHIC_COLOR2 : c, { life: 1.0, alpha: 1.6 });
         if (kind === 'craft') sc.slowMo(0.6, 0.35);
       }
     }
@@ -216,8 +224,8 @@
       },
       sold(p) {
         recs.delete(p.uid); auraDirty = true;
-        sc.fx.burst(p.x, p.z, BRASS, 14, { y: 0.3, speed: 1.6, life: 0.5, size: 0.07 });
-        sc.fx.ring(p.x, p.z, 0.6, BRASS, { y: 0.05, life: 0.35, alpha: 1.2 });
+        sc.fx.burst(p.x, p.z, BRASS, 14, { speed: 1.6, life: 0.5, size: 0.07 });
+        sc.fx.ring(p.x, p.z, 0.6, BRASS, { life: 0.35, alpha: 1.2 });
         play('sell', { x: p.x });
       },
       unitMoved(p) {
@@ -235,18 +243,18 @@
         R.stats.shots++;
         const u = R.game && R.game.getUnit(p.uid);
         const rot = r ? r.rot : Mo.aimAngle(Math.sin(p.aim), Math.cos(p.aim));
-        if (u) Mo.muzzleWorld(unitBatch(u.def).model, p.fromX, 0, p.fromZ, Mo.aimAngle(Math.sin(p.aim), Math.cos(p.aim)), 1, mz);
-        else { mz.x = p.fromX; mz.y = 0.45; mz.z = p.fromZ; }
+        if (u) Mo.muzzleWorld(unitBatch(u.def).model, p.fromX, groundY(u), p.fromZ, Mo.aimAngle(Math.sin(p.aim), Math.cos(p.aim)), sizeScale(u), mz);
+        else { mz.x = p.fromX; mz.y = gy(p.fromX, p.fromZ) + 0.45; mz.z = p.fromZ; }
         void rot;
-        to.x = p.toX; to.y = sc.trackY + 0.22; to.z = p.toZ;
+        to.x = p.toX; to.y = gy(p.toX, p.toZ) + 0.22; to.z = p.toZ;
         const type = p.dtype === 'thermal' || p.dtype === 'arc' ? p.dtype : 'kinetic';
         sc.fx.tracer(mz, to, type, type === 'arc' && !p.instant ? { orb: true } : undefined);
         if (shotBudget > 30) play('shot', { damageType: type, x: p.fromX });
       },
       hit(p) {
         if (p.kind === 2 && boltBudget-- > 0) {
-          from.x = p.fromX; from.y = sc.trackY + 0.25; from.z = p.fromZ;
-          to.x = p.x; to.y = sc.trackY + 0.25; to.z = p.z;
+          from.x = p.fromX; from.y = gy(p.fromX, p.fromZ) + 0.25; from.z = p.fromZ;
+          to.x = p.x; to.y = gy(p.x, p.z) + 0.25; to.z = p.z;
           sc.fx.bolt([{ x: from.x, y: from.y, z: from.z }, { x: to.x, y: to.y, z: to.z }], Math.random() < 0.5 ? 0x7FD8FF : 0xC49BFF, { life: 0.14, width: 0.1 });
         } else if (p.kind === 1) {
           const key = ((p.fromX * 100) | 0) * 7919 + ((p.fromZ * 100) | 0);
@@ -254,7 +262,7 @@
             splashSeen.add(key);
             const u = R.game && R.game.getUnit(p.uid);
             const rad = u && u.fx && u.fx.splash ? u.fx.splash.radius : 1;
-            sc.fx.ring(p.fromX, p.fromZ, rad, DT_COLOR[p.dtype] || BRASS, { y: sc.trackY + 0.04, life: 0.35, alpha: 1.4 });
+            sc.fx.ring(p.fromX, p.fromZ, rad, DT_COLOR[p.dtype] || BRASS, { y: gy(p.fromX, p.fromZ) + 0.04, life: 0.35, alpha: 1.4 });
           }
         }
         if (R.hooks.damage && (p.crit || p.isBoss)) R.hooks.damage(p.x, p.z, p.amount, p.crit, p.isBoss, p.enemyId);
@@ -263,25 +271,33 @@
       kill(p) {
         if (p.isBoss) return;
         if (killBudget-- > 0) sc.fx.shards(p.x, p.z, R.game && R.game.state.enemyCount > 150 ? 4 : 7);
-        else if (killBudget > -12) sc.fx.burst(p.x, p.z, DANGER, 4, { y: sc.trackY + 0.2, speed: 1.6, life: 0.35, size: 0.07 });
+        else if (killBudget > -12) sc.fx.burst(p.x, p.z, DANGER, 4, { y: gy(p.x, p.z) + 0.2, speed: 1.6, life: 0.35, size: 0.07 });
         if (killBudget > 4) play('kill', { x: p.x });
       },
       enemySpawn(p) {
         if (p.isBoss) return;
-        if (ringBudget > 6) sc.fx.burst(p.x, p.z, DANGER, 3, { y: sc.trackY + 0.25, speed: 1.2, life: 0.35, size: 0.06 });
+        if (ringBudget > 6) sc.fx.burst(p.x, p.z, DANGER, 3, { y: gy(p.x, p.z) + 0.25, speed: 1.2, life: 0.35, size: 0.06 });
+      },
+      enemyPortal(p) {
+        // out of the exit, back in at the entry: a swirl flash on both arches (budgeted)
+        sc.world.portalFlash('exit'); sc.world.portalFlash('entry');
+        if (ringBudget-- > 4) {
+          sc.fx.burst(p.fromX - 0.2, p.fromZ, 0xB45CFF, p.isBoss ? 24 : 5, { y: gy(p.fromX - 0.2, p.fromZ) + 0.45, speed: 1.4, life: 0.4, size: 0.07, grav: 0 });
+          sc.fx.burst(p.x + 0.2, p.z, 0xFF7A3A, p.isBoss ? 24 : 5, { y: gy(p.x + 0.2, p.z) + 0.45, speed: 1.4, life: 0.4, size: 0.07, grav: 0 });
+        }
       },
       bossSpawn(p) {
-        sc.fx.ring(p.x, p.z, 2.6, DANGER, { y: sc.trackY + 0.05, life: 0.9, alpha: 2 });
+        sc.fx.ring(p.x, p.z, 2.6, DANGER, { life: 0.9, alpha: 2 });
         sc.fx.column(p.x, p.z, DANGER, { life: 1.4, radius: 0.6, height: 7 });
-        sc.fx.burst(p.x, p.z, DANGER, 50, { y: sc.trackY + 0.3, speed: 3.2, life: 0.9, size: 0.1 });
+        sc.fx.burst(p.x, p.z, DANGER, 50, { y: gy(p.x, p.z) + 0.3, speed: 3.2, life: 0.9, size: 0.1 });
         sc.fx.shake(0.35); sc.fx.edgeGlow(DANGER, 0.55);
         play('bossSpawn', { x: p.x });
         if (R.sound && LO.audio) LO.audio.music.setBoss(true);
       },
       bossKilled(p) {
         sc.fx.shards(p.x, p.z, 28, { scale: 1.6 });
-        sc.fx.burst(p.x, p.z, BRASS, 80, { y: sc.trackY + 0.4, speed: 4, life: 1.1, size: 0.12 });
-        sc.fx.ring(p.x, p.z, 3.2, BRASS, { y: sc.trackY + 0.05, life: 1.0, alpha: 2.2 });
+        sc.fx.burst(p.x, p.z, BRASS, 80, { y: gy(p.x, p.z) + 0.4, speed: 4, life: 1.1, size: 0.12 });
+        sc.fx.ring(p.x, p.z, 3.2, BRASS, { life: 1.0, alpha: 2.2 });
         sc.fx.column(p.x, p.z, BRASS, { life: 1.4, radius: 0.7, height: 8 });
         sc.fx.shake(0.4); sc.fx.edgeGlow(BRASS, 0.5);
         play('bossKilled', { x: p.x });
@@ -294,16 +310,18 @@
         if (p.target === 'beacon') { sc.setBeaconLevel(p.level + 1); sc.fx.column(G.beaconCenter.x, G.beaconCenter.z, BRASS, { life: 1, radius: 0.9 }); return; }
         if (!R.game) return;
         let n = 0;
-        for (const u of R.game.state.units) if (u.faction === p.target && n++ < 40) sc.fx.ring(u.x, u.z, 0.55, BRASS, { y: 0.06, life: 0.5, alpha: 1.4 });
+        for (const u of R.game.state.units) if (u.faction === p.target && n++ < 40) sc.fx.ring(u.x, u.z, 0.55, BRASS, { life: 0.5, alpha: 1.4 });
       },
       rankUp(p) {
-        sc.fx.ring(p.x, p.z, 0.7, BRASS, { y: 0.06, life: 0.5, alpha: 1.8 });
-        sc.fx.burst(p.x, p.z, BRASS, 10, { y: 0.5, speed: 1.4, life: 0.5, size: 0.07, grav: 2 });
+        const g0 = gy(p.x, p.z);
+        sc.fx.ring(p.x, p.z, 0.7, BRASS, { life: 0.5, alpha: 1.8 });
+        sc.fx.burst(p.x, p.z, BRASS, 10, { y: g0 + 0.5, speed: 1.4, life: 0.5, size: 0.07, grav: 2 });
         play('rankUp', { x: p.x });
-        if (R.hooks.text) R.hooks.text('rank', p.x, 1.0, p.z, 'RANK ' + p.rankName);
+        if (R.hooks.text) R.hooks.text('rank', p.x, g0 + 1.0, p.z, 'RANK ' + p.rankName);
       },
       waveStart(p) {
-        sc.fx.ring(G.gate.x, G.gate.z, 1.6, p.boss ? DANGER : 0xFFDCA0, { y: sc.trackY + 0.05, life: 0.7, alpha: 1.6 });
+        sc.fx.ring(G.gate.x + 0.4, G.gate.z, 1.6, p.boss ? DANGER : 0xFFDCA0, { life: 0.7, alpha: 1.6 });
+        sc.world.portalFlash('entry');
         play('waveStart', {});
       },
       gameOver(p) {
@@ -314,7 +332,7 @@
       },
       victory() {
         sc.fx.edgeGlow(BRASS, 0.6, 0.9);
-        for (let i = 0; i < 4; i++) after(i * 0.25, () => { const a = Math.random() * TAU; sc.fx.burst(Math.cos(a) * 3, Math.sin(a) * 2, [BRASS, 0x7FF5E0, 0xFFB547, 0xFF6A3D][i], 60, { y: 0.6, speed: 4, life: 1.2, size: 0.11 }); });
+        for (let i = 0; i < 4; i++) after(i * 0.25, () => { const a = Math.random() * TAU, x = Math.cos(a) * 3, z = Math.sin(a) * 2; sc.fx.burst(x, z, [BRASS, 0x7FF5E0, 0xFFB547, 0xFF6A3D][i], 60, { y: gy(x, z) + 0.6, speed: 4, life: 1.2, size: 0.11 }); });
         play('victory', {});
         if (R.sound && LO.audio) { LO.audio.music.setBoss(false); LO.audio.music.stop(); }
       },
@@ -395,14 +413,9 @@
     // ---------------------------------------------------------------- picking
     const gp = { x: 0, y: 0, z: 0 };
     R.pickGround = function (px, py, out, planeY) { return sc.screenToGround(px, py, out || gp, planeY); };
+    // the cell under the pointer: the pointer ray marched against the terrain (cubes and ramps)
     R.pickCell = function (px, py) {
-      const LHt = G.levelHeight || 0;
-      for (let lv = 3; lv >= 0; lv--) {
-        if (!sc.screenToGround(px, py, gp, lv * LHt)) continue;
-        const c = G.cellAt(gp.x, gp.z);
-        if (c >= 0 && (lv === 0 ? G.cellLevel(c) === 0 || !G.isBuildable(c) && G.cellLevel(c) <= 0 : G.cellLevel(c) === lv)) return c;
-      }
-      if (!sc.screenToGround(px, py, gp, 0)) return -1;
+      if (!sc.pickSurface(px, py, gp)) return -1;
       return G.cellAt(gp.x, gp.z);
     };
     // ground height under a unit (its terrace) and model scale for its footprint
@@ -462,10 +475,10 @@
         const gh = ghosts[i];
         gh.t += dt / gh.dur;
         if (gh.t >= 1) { ghosts.splice(i, 1); continue; }
-        if (gh.t < 0) { unitBatch(gh.def).push(gh.fx, 0, gh.fz, gh.rot, 1, -1, 0); continue; }
+        if (gh.t < 0) { unitBatch(gh.def).push(gh.fx, gy(gh.fx, gh.fz), gh.fz, gh.rot, 1, -1, 0); continue; }
         const e = gh.t * gh.t;
         const x = gh.fx + (gh.tx - gh.fx) * e, z = gh.fz + (gh.tz - gh.fz) * e;
-        const y = Math.sin(gh.t * Math.PI) * gh.lift;
+        const y = gy(gh.fx, gh.fz) + (gy(gh.tx, gh.tz) - gy(gh.fx, gh.fz)) * e + Math.sin(gh.t * Math.PI) * gh.lift;
         const s = 1 - gh.t * 0.55;
         if (gh.spin) gh.rot += dt * 10;
         unitBatch(gh.def).push(x, y, z, gh.rot, s, -1, Math.min(1, gh.t * 1.4));
@@ -494,11 +507,15 @@
         G.pathTangent(e.s, ep);
         const rot = Mo.aimAngle(ep.x, ep.z);
         const fly = e.kind === 'drone' || e.kind === 'mender' || e.kind === 'warded';
-        const y = sc.trackY + (fly ? Math.sin(sc.time * 3 + e.id) * 0.025 : 0);
+        // walk the lane's height: interpolated path distance (no blend across a portal jump)
+        const si = e.s >= e.prevS ? e.prevS + (e.s - e.prevS) * alpha : e.s;
+        const slope = (G.pathY(si + 0.12) - G.pathY(si - 0.12)) / 0.24;
+        const y = G.pathY(si) + (fly ? 0.04 + Math.sin(sc.time * 3 + e.id) * 0.025 : 0);
+        const pitch = Math.atan(slope) * (fly ? 0.35 : 1);
         // a boss is under fire almost every tick: a full white flash would turn it into a white blob
         const flash = tick - e.hitTick <= 1 ? (e.isBoss ? 0.3 : 1) : 0;
         const armor = ARMOR[e.armor];
-        b.push(x, y, z, rot, 1, e.slowT > 0 ? LO.scene.FROST : -1, flash, armor === null || armor === undefined ? -1 : armor);
+        b.push(x, y, z, rot, 1, e.slowT > 0 ? LO.scene.FROST : -1, flash, armor === null || armor === undefined ? -1 : armor, pitch);
         const top = y + (b.model.height || 0.4);
         if (e.burnT > 0) sc.status.burn(x, top * 0.6 + 0.1, z, heavy ? 0.25 : 1);
         if (e.stunT > 0) sc.status.stun(x, top, z, e.isBoss ? 2.2 : 1);
@@ -535,7 +552,7 @@
       if (q === 'auto') { sc.autoQuality = true; sc.setQuality('high'); }
       else { sc.autoQuality = false; sc.setQuality(q); }
     };
-    R.setReducedMotion = function (v) { sc.reducedMotion = !!v; };
+    R.setReducedMotion = function (v) { sc.setReducedMotion(v); };
     R.dispose = function () { R.detach(); try { sc.dispose(); } catch (e) { /* ignore */ } };
     R.icon = function (defId, size, opts) {
       const def = defById[defId];

@@ -1,19 +1,26 @@
 /*
  * Long Odds - game data (tuning constants + content). Plain data only; sim.js reads it.
  *
- * BALANCE RESULTS v2 (node test/balance.mjs --maps 20 --seeds 200: test/bot.mjs players on 20
- * random islands x 200 seeds per row, footprints on; 20,000 games)
+ * BALANCE RESULTS v3: lane maps (node test/balance.mjs --maps 20 --seeds 200: test/bot.mjs players
+ * on 20 random lane islands x 200 seeds per row, footprints on; 20,000 games; full log in
+ * test/balance-v3.txt). Unit and wave data are unchanged from v2; only the map generator changed,
+ * and it was tuned until the same bands held.
  *
  *   bot      diff    median wave  p10-p90  win   deaths boss/overrun   target
  *   naive    normal  12           12-22    0%    4000/0                dies in waves 8-14     PASS
- *   basic    normal  32           32-32    1%    3695/285              median 22-32, win <15% PASS
- *   planner  normal  40           32-40    45%   1938/260              win 40-70%             PASS
+ *   basic    normal  32           32-38    0%    3464/527              median 22-32, win <15% PASS
+ *   planner  normal  40           32-40    47%   1654/461              win 40-70%             PASS
  *   basic    easy    40           40-40    95%   194/0                 win > 50%              PASS
- *   planner  hard    32           32-40    22%   2359/749              win 10-30%             PASS
- *   Planner Normal win rate per map: 36-55% on all 20 maps (target 35-75%).
- *   Dominance (Planner, Normal): top unit Cinder Regent 20% of damage (limit 35%); Beacon 2.3%.
- *   Run feel (Planner, Normal): first Epic wave 4, Legendary 9, Hidden 20 (87% of runs), Mythic 28
- *   (35%); about 32 units on 116 of 155 cells at the end, 10 distinct shapes.
+ *   planner  hard    38           32-40    26%   1855/1119             win 10-30%             PASS
+ *   Planner Normal win rate per map: 42-54% on all 20 maps (target 35-75%).
+ *   Dominance (Planner, Normal): top unit Cinder Regent 21% of damage (limit 35%); Beacon 2.3%.
+ *   Run feel (Planner, Normal): first Epic wave 4, Legendary 9, Hidden 20 (88% of runs), Mythic 26
+ *   (34%); about 31 units on 112 of 155 cells at the end, 10 distinct shapes.
+ *   Map tuning that got there: the Beacon sits where its reach matches the island maps (0.19; new
+ *   units land next to it, so this sets how careless play does), and the best spots inside the
+ *   lane's U-turns are capped (mapgen premiumCap), which brought the planner back from 56% / 34%.
+ *
+ *   v2 (island loop maps) gave naive 12, basic 32, planner Normal 45%, Easy 95%, Hard 22%.
  *   Baseline: the same bots on the v1 rules and board (--v1) give naive 12, basic 32 (Easy 92%),
  *   planner Normal ~40%, Hard ~10%; this planner bot is ~10 points weaker than the v1 tuning bot.
  *
@@ -181,28 +188,39 @@
       beacon: { col: 5, row: 3, w: 2, h: 1 },
     },
 
-    // Random island maps (mapgen.js). Distances are in cells, measured from cell centres to the
-    // road centreline. Every run gets its own map from its map seed.
+    // Random island maps (mapgen.js): cube pillars and ramps from a chained random walk. The lane
+    // is the first chain, west shore to east shore; enemies that reach the exit portal back to the
+    // entry. Distances are in cells, measured from cell centres to the lane centreline. Every run
+    // gets its own map from its map seed.
     mapgen: {
       tries: 50,
-      pathLength: [41, 46],          // road loop length band
-      aspect: 1.6,                   // road loop stretched to about 16:10
-      amps: [0.13, 0.10, 0.06, 0.04], // max amplitude of the k = 2..5 wobbles of the polar loop
-      minTurnRadius: 1.2, minGap: 2.5, gapArc: 6,  // reject tight turns; stretches >= gapArc apart must stay minGap apart
-      margin: 4.5,                   // lattice margin around the road's bounding box
-      roadCell: 0.55,                // cell centres this close to the road are road
-      buildMin: 0.95, buildMaxIn: 6, buildMaxOut: 3.3,  // buildable band inside / outside the loop
-      coast: 4.8, coastNoise: 0.9,   // island edge distance from the road, roughened
-      terraceWavelength: 12, levelBase: 0.5, levelPerDist: 0.3, levelNoise: 1.6,
-      beaconMinDist: 2.5, beaconFlat: 2, hotSpot: 1.9,
+      grid: [22, 20],                // lattice cols x rows; the lane spans every column
+      pathLength: [41, 46],          // lane length band (entry to exit)
+      laneMargin: 5,                 // rows kept free above and below the lane's legs
+      laneTries: 400,                // lane walks per attempt before the attempt fails
+      endStraight: 2,                // straight east cells at the entry and the exit (kept flat)
+      legE: [2, 4], legV: [3, 8],    // straight run lengths of east legs and north / south legs
+      eastBias: 0.25,                // lowest chance of turning east when a leg ends
+      legGap: 6,                     // lane legs stay this far apart (U-turns leave land to build on)
+      cornerRadius: 0.35,            // rounded lane corners
+      laneLevels: [0, 3], laneStartLevels: 1, laneRampChance: 0.66,   // Lua HEIGHT_CHANGE_CHANCE
+      fillLevels: [1, 4], fillRampChance: 0.05, maxChainLength: 14, chainStraight: 3,
+      seedStep: [[-1, 2], [0, 5], [1, 2]],   // a new chain starts this many levels off its neighbour (weights)
+      coast: 5.0, coastNoise: 0.9, taper: 3, // island edge distance from the lane, roughened; jetty at both ends
+      buildMin: 0.95, buildMax: 3.6, shoreBuild: 3,  // buildable band; shore cells this close to the lane are buildable too
+      // Beacon: a flat pair this far from the lane whose share of the lane within premiumRange is
+      // closest to beaconReach (new units land nearest the Beacon; the island maps measured 0.19)
+      beaconMinDist: 2.0, beaconMaxDist: 4.5, beaconReach: 0.19, beaconFlat: 1, hotSpot: 1.9,
       scenery: [3, 6], sceneryMinDist: 2.2,  // rock / pond / grove clusters on candidate cells
-      buildTarget: 155, buildTolerance: 6, trimOutside: 0.3,
+      buildTarget: 155, buildTolerance: 6, trimDist: 1.0,
       coverageRange: 3.0,
       coverageRef: 0.086,            // mean road fraction in range 3 of a buildable cell, measured on the v1 board
       coverageTol: 0.10, coverageMaxRatio: 2.0,
-      premiumRange: 4.5, premiumCells: 20, premiumMin: 0.245,  // best-spot reach (see mapgen.js step 11)
+      // best-spot reach (mapgen.js step 10): the island maps measured 0.25-0.28; the lane's U-turns
+      // make better spots, so the best cells become groves down to premiumCap
+      premiumRange: 4.5, premiumCells: 20, premiumMin: 0.245, premiumCap: 0.30, premiumMax: 0.31,
       minPlacements: 10, minPlacements5: 6,
-      knownGood: [[1, 0], [2, 0], [3, 0], [4, 0], [5, 0], [7, 0], [8, 0], [9, 0]],  // [seed, attempt] pairs that pass (tools/mapgen-report.mjs --known)
+      knownGood: [[2, 0], [3, 0], [4, 0], [5, 0], [7, 0], [11, 0], [13, 0], [15, 0]],  // [seed, attempt] pairs that pass (tools/mapgen-report.mjs --known)
     },
 
     // Footprint shapes: [col offset, row offset] cells. Units rotate in 90 degree steps.
@@ -223,7 +241,7 @@
     },
 
     terrain: {
-      levelHeight: 0.42,      // world height of one terrace level (render only)
+      levelHeight: 0.5,       // world height of one cube level (render only)
       heightRangeBonus: 0,    // +range per terrace level above 1 (off; revisit after the rebalance)
     },
 

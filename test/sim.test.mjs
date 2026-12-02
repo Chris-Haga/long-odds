@@ -63,9 +63,10 @@ test('mapgen: 40 seeds give valid, distinct maps that pass the invariants', () =
   assert.equal(sigs.size, 40);
 });
 
-test('geometry: path is continuous, closed and unit-speed', () => {
+test('geometry: the lane is continuous, open and unit-speed', () => {
   const g = quiet();
   const G = g.geo, p = {}, q = {}, t = {};
+  assert.ok(G.open);
   const N = 2000;
   for (let i = 0; i < N; i++) {
     const s = i * G.pathLength / N;
@@ -75,9 +76,77 @@ test('geometry: path is continuous, closed and unit-speed', () => {
     G.pathTangent(s, t);
     assert.ok(Math.abs(Math.hypot(t.x, t.z) - 1) < 1e-6);
   }
+  // entry on the west edge, exit on the east edge, both heading east
+  G.pathPoint(0, p); G.pathPoint(G.pathLength, q);
+  assert.ok(Math.abs(p.x - G.gridMinX) < 1e-6 && Math.abs(q.x - (G.gridMinX + G.cols)) < 1e-6);
+  assert.ok(G.entry.tx > 0.99 && G.exit.tx > 0.99);
+  assert.ok(Math.abs(G.closestS(p.x, p.z)) < 0.05 && Math.abs(G.closestS(q.x, q.z) - G.pathLength) < 0.05);
+  // past the exit the point does not wrap back (render clamps), wrap() does (enemies)
+  G.pathPoint(G.pathLength + 3, p); assert.ok(Math.hypot(p.x - q.x, p.z - q.z) < 1e-6);
+  assert.ok(Math.abs(G.wrap(G.pathLength + 3) - 3) < 1e-9);
+});
+
+test('geometry: the legacy loop still closes', () => {
+  const G = LO.createGame({ seed: 1, mapSeed: 'legacy' }).geo, p = {}, q = {};
+  assert.ok(!G.open);
   G.pathPoint(0, p); G.pathPoint(G.pathLength, q);
   assert.ok(Math.hypot(q.x - p.x, q.z - p.z) < 1e-9);
-  assert.ok(Math.abs(G.closestS(p.x, p.z)) < 0.05 || Math.abs(G.closestS(p.x, p.z) - G.pathLength) < 0.05);
+});
+
+test('mapgen: lane walks N/S/E from shore to shore; ramps only on straights; heights continuous', () => {
+  const C = LO.CELL;
+  for (let s = 1; s <= 25; s++) {
+    const m = LO.createMap('lane' + s);
+    const lane = Array.from(m.laneCells);
+    const col = (c) => c % m.cols, row = (c) => (c / m.cols) | 0;
+    assert.equal(col(lane[0]), 0); assert.equal(col(lane[lane.length - 1]), m.cols - 1);
+    assert.equal(m.entry.cell, lane[0]); assert.equal(m.exit.cell, lane[lane.length - 1]);
+    for (let i = 1; i < lane.length; i++) {
+      const dc = col(lane[i]) - col(lane[i - 1]), dr = row(lane[i]) - row(lane[i - 1]);
+      assert.equal(Math.abs(dc) + Math.abs(dr), 1, 'lane step is one N/S/E cell');
+      assert.ok(dc >= 0, 'never steps west');
+    }
+    assert.equal(new Set(lane).size, lane.length, 'no cell twice');
+    for (const c of lane) assert.equal(m.kind[c], C.ROAD);
+    for (let c = 0; c < m.kind.length; c++) {
+      if (m.ramp[c] && m.kind[c] !== C.ROAD) assert.equal(m.kind[c], C.RAMP);
+      if (m.kind[c] === C.BUILD) assert.equal(m.ramp[c], 0, 'buildable cells are flat');
+    }
+    const G = LO.buildGeometry(m);
+    // a lane ramp sits between two straight neighbours on its own axis
+    for (let i = 1; i < lane.length - 1; i++) {
+      const r = m.ramp[lane[i]];
+      if (!r) continue;
+      const a = lane[i] - lane[i - 1], b = lane[i + 1] - lane[i];
+      assert.equal(a, b, 'ramp on a straight');
+      const axisEW = Math.abs(a) === 1;
+      assert.equal(axisEW, r === LO.RAMP.E || r === LO.RAMP.W, 'ramp rises along the lane');
+    }
+    // walking the lane never jumps in height (ramps join the levels)
+    const LH = G.levelHeight;
+    let prev = G.pathY(0);
+    for (let k = 1; k <= 1200; k++) {
+      const y = G.pathY(k * G.pathLength / 1200);
+      assert.ok(Math.abs(y - prev) < LH * 0.2, `height step at ${(k * G.pathLength / 1200).toFixed(2)}: ${prev.toFixed(3)} -> ${y.toFixed(3)}`);
+      prev = y;
+    }
+    // footprints never stand on ramps or the lane
+    for (const shape of ['1', 'O', 'T']) for (const p of G.placements(shape)) for (const c of p.cells) assert.ok(!m.ramp[c] && m.kind[c] === C.BUILD);
+  }
+});
+
+test('enemies portal from the exit back to the entry', () => {
+  const g = quiet();
+  const G = g.geo;
+  const seen = [];
+  g.on('enemyPortal', (ev) => seen.push({ ...ev }));
+  const e = g.debug.spawnEnemy('drone', { s: G.pathLength - 0.05 });
+  for (let i = 0; i < 10 && !seen.length; i++) g.step();
+  assert.equal(seen.length, 1);
+  assert.ok(e.s < 1 && e.lap === 1);
+  assert.ok(Math.abs(seen[0].fromX - G.exit.x) < 1e-9 && Math.hypot(e.x - G.entry.x, e.z - G.entry.z) < 1);
+  assert.ok(e.px === e.x && e.pz === e.z, 'no interpolation across the map');
+  assert.equal(g.state.enemyCount, 1, 'still counts toward the cap');
 });
 
 test('placement: units cover all their cells; board points at them', () => {
