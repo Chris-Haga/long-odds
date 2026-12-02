@@ -1,0 +1,147 @@
+
+<canvas id="gl" aria-label="Long Odds board: drag units between cells"></canvas>
+<div id="app" class="mode-title">
+
+  <section id="title" aria-labelledby="t-name">
+    <div class="scrim-t"></div><div class="scrim-b"></div>
+    <div class="t-head">
+      <p class="t-kicker lbl">Relay Station Seven &#xb7; Supply Lottery</p>
+      <h1 class="t-name" id="t-name">Long <em>Odds</em></h1>
+      <p class="t-tag">You can't choose your defenders. You can only pull tickets, merge what you get, and hold the ring.</p>
+    </div>
+    <div class="t-foot">
+      <ol class="howto panel">
+        <li>Pull lottery tickets to draw random defenders. The odds are printed on every ticket.</li>
+        <li>Two identical units merge into a random unit one rarity up. Drag units to rearrange them; moving is free.</li>
+        <li>Collect the right ingredients to craft Hidden and Mythic units. The Codex lists every recipe.</li>
+        <li>The Drift circles forever. If too many are alive at once, the station falls.</li>
+      </ol>
+      <div class="diffs" id="diffs" role="group" aria-label="Choose a difficulty to start"></div>
+      <div class="t-tools">
+        <button class="btn" id="btn-settings-title" type="button">Settings</button>
+        <span class="t-note" id="t-note">Sound starts with your first click.</span>
+      </div>
+    </div>
+  </section>
+
+  <div id="hud">
+    <header id="topbar" class="panel">
+      <div class="tb-l">
+        <div class="wave" id="wave"><span class="lbl">Wave</span><b id="wave-n">0</b><span class="of" id="wave-of">/ 40</span><span class="next" id="wave-next"></span><span class="line"><i id="wave-line"></i></span></div>
+        <div class="cur cr" id="cur-cr" title="Credits: buy tickets"><span class="tag">CR</span><b id="cr">0</b></div>
+        <div class="cur fx" id="cur-fx" title="Flux: buy upgrades"><span class="tag">FX</span><b id="fx">0</b></div>
+      </div>
+      <div class="tb-r">
+        <div class="speed" role="group" aria-label="Game speed">
+          <button type="button" data-speed="1" aria-pressed="true">1x</button><button type="button" data-speed="2" aria-pressed="false">2x</button><button type="button" data-speed="3" aria-pressed="false">3x</button>
+        </div>
+        <button class="ibtn" id="btn-speed-cycle" type="button" aria-label="Game speed">1x</button>
+        <button class="ibtn" id="btn-pause" type="button" aria-label="Pause (Space)"><svg viewBox="0 0 20 20" fill="currentColor"><rect x="4" y="3" width="4" height="14" rx="1"/><rect x="12" y="3" width="4" height="14" rx="1"/></svg></button>
+        <button class="ibtn" id="btn-drawer" type="button" aria-label="Codex, sets and upgrades (Tab)" aria-expanded="false" aria-controls="drawer"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="3" y="3.5" width="14" height="13" rx="1.5"/><path d="M12 3.5v13M14.5 7h0M5.5 7h4M5.5 10h4M5.5 13h3"/></svg></button>
+        <button class="ibtn" id="btn-settings" type="button" aria-label="Settings"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="10" cy="10" r="2.6"/><path d="M10 1.8v2.4M10 15.8v2.4M1.8 10h2.4M15.8 10h2.4M4.2 4.2l1.7 1.7M14.1 14.1l1.7 1.7M4.2 15.8l1.7-1.7M14.1 5.9l1.7-1.7"/></svg></button>
+      </div>
+    </header>
+
+    <div id="meter" class="panel ticks" role="meter" aria-label="Drift on the ring" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+      <div class="m-head"><span class="lbl">Drift on the ring</span><span class="m-num"><b id="m-n">0</b>/ <span id="m-cap">100</span></span></div>
+      <div class="m-bar" id="m-bar"></div>
+    </div>
+
+    <div id="boss" class="panel" hidden>
+      <div class="b-ring"><svg viewBox="0 0 46 46"><circle class="bg" cx="23" cy="23" r="20"/><circle class="fg" id="b-arc" cx="23" cy="23" r="20" stroke-dasharray="125.66" stroke-dashoffset="0"/></svg><b id="b-sec">90</b></div>
+      <div class="b-info">
+        <div class="b-top"><span class="b-name" id="b-name">Overseer</span><span class="b-sub" id="b-armor"></span></div>
+        <div class="b-hp"><i id="b-hp"></i></div>
+        <div class="b-sub" id="b-sub"></div>
+      </div>
+    </div>
+
+    <aside id="leftcol" aria-label="Wave preview and selection">
+      <section id="preview" class="panel">
+        <div class="pv-head"><span class="lbl" id="pv-title">Next wave</span><span class="num" id="pv-total"></span></div>
+        <div class="chips" id="pv-chips"></div>
+      </section>
+      <section id="setsline"></section>
+      <section id="card" class="panel ticks" hidden aria-live="polite"></section>
+    </aside>
+
+    <aside id="drawer" class="panel" aria-label="Codex, sets and upgrades">
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" id="tab-codex" aria-selected="true" aria-controls="panes" data-tab="codex">Codex</button>
+        <button type="button" role="tab" id="tab-sets" aria-selected="false" aria-controls="panes" data-tab="sets">Sets</button>
+        <button type="button" role="tab" id="tab-upgrades" aria-selected="false" aria-controls="panes" data-tab="upgrades">Upgrades</button>
+        <button class="ibtn" type="button" id="drawer-close" aria-label="Close panel"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5l10 10M15 5L5 15"/></svg></button>
+      </div>
+      <div class="panes" id="panes" role="tabpanel"></div>
+    </aside>
+
+    <footer id="dock">
+      <button type="button" id="handle" aria-controls="drawer" aria-expanded="false">Codex &#xb7; Sets &#xb7; Upgrades</button>
+      <div class="tickets" id="tickets" role="group" aria-label="Lottery tickets"></div>
+      <div class="actions panel" id="actions">
+        <button type="button" class="act" id="btn-merge"><span class="a-l">Merge all</span><span class="a-s" id="merge-s">no pairs</span><kbd>&#8679;M</kbd></button>
+        <button type="button" class="act" id="btn-send"><span class="a-l">Send wave</span><span class="a-s" id="send-s"></span><kbd>N</kbd></button>
+        <button type="button" class="act" id="btn-exchange"><span class="a-l">Exchange</span><span class="a-s" id="ex-s">60 CR to 1 FX</span><kbd>F</kbd></button>
+        <button type="button" class="act craft" id="btn-craft"><span class="a-l">Craft</span><span class="a-s" id="craft-s">no recipe ready</span><kbd>C</kbd></button>
+      </div>
+    </footer>
+
+    <div id="craftpick" class="panel" hidden role="menu" aria-label="Choose a recipe to craft"></div>
+    <div id="toasts" aria-live="polite"></div>
+    <div id="banner" aria-live="polite"></div>
+    <div id="floaters" aria-hidden="true"></div>
+    <div id="pins" aria-hidden="true"></div>
+    <div id="coach" class="panel" hidden role="dialog" aria-live="polite"></div>
+  </div>
+
+  <div class="modal" id="m-settings" hidden role="dialog" aria-modal="true" aria-labelledby="set-h">
+    <div class="sheet panel ticks">
+      <div class="head"><h2 id="set-h">Settings</h2><button class="ibtn" type="button" data-close aria-label="Close settings"><svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5l10 10M15 5L5 15"/></svg></button></div>
+      <div class="row2">
+        <div class="field"><label for="v-master">Master</label><input type="range" id="v-master" min="0" max="100" step="1"><output id="o-master">80</output></div>
+        <div class="field"><label for="v-music">Music</label><input type="range" id="v-music" min="0" max="100" step="1"><output id="o-music">60</output></div>
+        <div class="field"><label for="v-sfx">Effects</label><input type="range" id="v-sfx" min="0" max="100" step="1"><output id="o-sfx">80</output></div>
+      </div>
+      <div class="row2"><span class="lbl">Sound</span><div class="seg" id="seg-mute"><button type="button" data-v="on">On</button><button type="button" data-v="off">Muted</button></div></div>
+      <div class="row2"><span class="lbl"><span>Graphics quality</span><span id="q-now" class="mono"></span></span><div class="seg" id="seg-quality"><button type="button" data-v="auto">Auto</button><button type="button" data-v="high">High</button><button type="button" data-v="medium">Medium</button><button type="button" data-v="low">Low</button></div></div>
+      <div class="row2"><span class="lbl">Reduced motion</span><div class="seg" id="seg-motion"><button type="button" data-v="system">System</button><button type="button" data-v="on">On</button><button type="button" data-v="off">Off</button></div></div>
+      <p class="note" id="storage-note"></p>
+      <div class="foot"><button class="btn danger" type="button" id="btn-reset">Reset progress</button><button class="btn" type="button" id="btn-coach">Replay tips</button><button class="btn primary" type="button" data-close>Done</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="m-pause" hidden role="dialog" aria-modal="true" aria-labelledby="pause-h">
+    <div class="sheet panel ticks">
+      <div class="head"><h2 id="pause-h">Paused</h2><span class="lbl" id="pause-why"></span></div>
+      <div class="pause-actions">
+        <button class="btn primary" type="button" id="btn-resume">Resume</button>
+        <button class="btn" type="button" id="btn-p-settings">Settings</button>
+        <button class="btn" type="button" id="btn-restart">Restart run</button>
+        <button class="btn danger" type="button" id="btn-quit">Quit to title</button>
+      </div>
+      <p class="note">Space pauses and resumes. Keys: Q W E tickets, R or right-click turns a unit, M merge, Shift M merge all, X sell, C craft, N send wave, F exchange, 1 2 3 speed, Tab panels, arrows and Enter move the board cursor.</p>
+    </div>
+  </div>
+
+  <div class="modal" id="m-confirm" hidden role="alertdialog" aria-modal="true" aria-labelledby="cf-h">
+    <div class="sheet panel ticks">
+      <h2 id="cf-h">Are you sure?</h2>
+      <p class="note" id="cf-p"></p>
+      <div class="foot"><button class="btn" type="button" id="cf-no">Cancel</button><button class="btn danger" type="button" id="cf-yes">Confirm</button></div>
+    </div>
+  </div>
+
+  <div class="modal" id="m-results" hidden role="dialog" aria-modal="true" aria-labelledby="sl-title">
+    <div class="slip paper" id="slip"></div>
+  </div>
+
+  <div class="modal" id="m-gl" hidden role="alertdialog" aria-modal="true" aria-labelledby="gl-h">
+    <div class="fatal panel ticks"><h2 id="gl-h">Graphics reset</h2><p>The browser reset the graphics context. The run is paused and will resume as soon as the board is rebuilt.</p></div>
+  </div>
+
+  <div class="modal" id="m-fatal" hidden role="alertdialog" aria-modal="true" aria-labelledby="fatal-h">
+    <div class="fatal panel ticks"><h2 id="fatal-h">Long Odds needs WebGL</h2><p id="fatal-p">This game draws its board in 3D, and your browser could not start WebGL. Try another browser, or turn on hardware acceleration in your browser settings, then reload the page.</p></div>
+  </div>
+
+  <div id="debug" class="panel" hidden></div>
+</div>

@@ -1,0 +1,4 @@
+node_modules/
+test/balance-*.json
+.DS_Store
+Thumbs.db
