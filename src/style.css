@@ -63,6 +63,7 @@ button:not(:disabled) { cursor: pointer; }
   font: 600 12px/1 var(--f-ui); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text);
 }
 .btn:hover:not(:disabled) { border-color: var(--brass); color: #FFF; }
+a.btn { text-decoration: none; }
 .btn.primary { background: var(--brass); color: var(--brass-ink); border-color: var(--brass); }
 .btn.primary:hover:not(:disabled) { background: #FFC673; color: var(--brass-ink); }
 .btn.danger { border-color: rgba(255, 90, 60, 0.6); color: #FFB3A3; }

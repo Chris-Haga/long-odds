@@ -67,6 +67,7 @@ button:not(:disabled) { cursor: pointer; }
   font: 600 12px/1 var(--f-ui); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text);
 }
 .btn:hover:not(:disabled) { border-color: var(--brass); color: #FFF; }
+a.btn { text-decoration: none; }
 .btn.primary { background: var(--brass); color: var(--brass-ink); border-color: var(--brass); }
 .btn.primary:hover:not(:disabled) { background: #FFC673; color: var(--brass-ink); }
 .btn.danger { border-color: rgba(255, 90, 60, 0.6); color: #FFB3A3; }
@@ -734,6 +735,7 @@ html.no-three #m-fatal { display: grid !important; }
       <div class="diffs" id="diffs" role="group" aria-label="Choose a difficulty to start"></div>
       <div class="t-tools">
         <button class="btn" id="btn-settings-title" type="button">Settings</button>
+        <a class="btn" id="lnk-remix" href="https://github.com/Chris-Haga/long-odds" target="_blank" rel="noopener">Remix on GitHub</a>
         <span class="t-note" id="t-note">Sound starts with your first click.</span>
       </div>
     </div>

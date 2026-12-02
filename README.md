@@ -7,6 +7,18 @@ dock straight back to the start. If too many are alive at once, the island falls
 
 Every run builds a new island from its seed.
 
+Source: https://github.com/Chris-Haga/long-odds (MIT licensed: fork it, change it, share your version).
+
+## Remix it
+
+1. Fork this repo (or download it) and open the folder.
+2. Change something: numbers in `src/data.js`, looks in `src/world.js`, rules in `src/sim.js`.
+   An AI coding assistant works well here; point it at this README and the header comments in
+   `src/sim.js` and `src/data.js`.
+3. `node tools/build.mjs`, then open `dist/long-odds.html` in a browser (or `node tools/serve.mjs`).
+4. Share it: publish `dist/long-odds.html` anywhere that hosts a single HTML file, or open a pull
+   request here.
+
 ## Run it
 
 Needs Node 18 or newer. No packages to install.
